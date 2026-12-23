@@ -28,13 +28,30 @@ class TestHandoff(unittest.TestCase):
         self.generic_tp = format_prompt(self.spec, "generic")
 
     def test_build_handoff_command(self) -> None:
+        # stdin-capable target: prompt is NOT placed in argv
         cmd = build_handoff_command(self.claude_tp)
-        self.assertIsInstance(cmd, list)
-        assert cmd is not None
-        self.assertEqual(cmd[0], "claude")
-        self.assertIn(self.claude_tp.prompt, cmd)
+        self.assertEqual(cmd, ["claude", "-p"])
 
+        # antigravity and generic have no cli_command
+        agy_tp = format_prompt(self.spec, "antigravity")
+        self.assertIsNone(build_handoff_command(agy_tp))
         self.assertIsNone(build_handoff_command(self.generic_tp))
+
+        # option-flag target (aider --message): must NOT insert '--'
+        aider_tp = format_prompt(self.spec, "aider")
+        aider_cmd = build_handoff_command(aider_tp)
+        self.assertIsInstance(aider_cmd, list)
+        assert aider_cmd is not None
+        self.assertEqual(aider_cmd[:2], ["aider", "--message"])
+        self.assertNotIn("--", aider_cmd)
+        self.assertEqual(aider_cmd[2], aider_tp.prompt)
+
+        # positional target (gh copilot suggest): '--' only when prompt starts with '-'
+        copilot_tp = format_prompt(self.spec, "copilot")
+        copilot_cmd = build_handoff_command(copilot_tp)
+        self.assertIsInstance(copilot_cmd, list)
+        assert copilot_cmd is not None
+        self.assertEqual(copilot_cmd[:3], ["gh", "copilot", "suggest"])
 
     def test_dispatch_dry_run_default_safety(self) -> None:
         res = dispatch_to_agent(self.claude_tp)
@@ -42,7 +59,8 @@ class TestHandoff(unittest.TestCase):
         self.assertEqual(res["target"], "claude-code")
         self.assertEqual(res["reason"], "dry_run")
         self.assertEqual(res["prompt_length"], len(self.claude_tp.prompt))
-        self.assertIsInstance(res["command"], list)
+        self.assertEqual(res["command"], ["claude", "-p"])
+        self.assertTrue(res["uses_stdin"])
 
     def test_dispatch_missing_binary_error(self) -> None:
         with mock.patch("slopfix.handoff.shutil.which", return_value=None):
@@ -50,10 +68,26 @@ class TestHandoff(unittest.TestCase):
         self.assertFalse(res["executed"])
         self.assertIn("error", res)
         self.assertIn("not found", str(res["error"]).lower())
+        self.assertTrue(res["uses_stdin"])
+
+    def test_dispatch_timeout_handled_cleanly(self) -> None:
+        import subprocess
+
+        with (
+            mock.patch("slopfix.handoff.shutil.which", return_value="/usr/bin/claude"),
+            mock.patch(
+                "slopfix.handoff.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(cmd=["claude", "-p"], timeout=5),
+            ),
+        ):
+            res = dispatch_to_agent(self.claude_tp, execute=True, timeout=5)
+        self.assertFalse(res["executed"])
+        self.assertIn("timed out", str(res.get("error", "")).lower())
 
     def test_dispatch_no_cli_command(self) -> None:
         res = dispatch_to_agent(self.generic_tp, execute=True)
         self.assertFalse(res["executed"])
+        self.assertFalse(res["uses_stdin"])
 
     def test_write_prompt_file_creates_parents(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

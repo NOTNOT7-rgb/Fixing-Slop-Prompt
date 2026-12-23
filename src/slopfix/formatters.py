@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Callable
 from xml.sax.saxutils import escape as xml_escape
 
@@ -24,7 +25,7 @@ TARGETS: dict[str, AgentTarget] = {
         aliases=("agy", "antigravity-ide"),
         description="Google Antigravity task brief with structured context, plan, guardrails, and verification.",
         output_format="markdown",
-        cli_command=["agy"],
+        cli_command=None,
         supports_stdin=False,
         best_for="Structured end-to-end engineering tasks requiring clear planning and verification criteria.",
     ),
@@ -126,24 +127,44 @@ def list_targets() -> list[AgentTarget]:
     return list(TARGETS.values())
 
 
+_FENCE_RE = re.compile(r"`{3,}")
+_HORIZONTAL_RULE_RE = re.compile(r"^([-*_])\1{2,}\s*$")
+_ATX_HEADING_RE = re.compile(r"(^|\s)(#{1,6})(\s)")
+
+
+def _md_safe(text: str) -> str:
+    """Neutralize Markdown heading/section spoofing and XML tag injection in user text."""
+    collapsed = re.sub(r"[\r\n]+", " ", text).strip()
+    if not collapsed:
+        return ""
+    safe = _FENCE_RE.sub("'''", collapsed)
+    safe = safe.replace("<", "&lt;").replace(">", "&gt;")
+    if _HORIZONTAL_RULE_RE.match(safe):
+        safe = "\\" + safe
+    elif safe.startswith("#"):
+        safe = "\\" + safe
+    safe = _ATX_HEADING_RE.sub(lambda m: f"{m.group(1)}\\{m.group(2)}{m.group(3)}", safe)
+    return safe
+
+
 def _bullets(items: list[str], fallback: str = "None specified.") -> str:
-    cleaned = [item.strip() for item in items if item and item.strip()]
+    cleaned = [_md_safe(item) for item in items if item and _md_safe(item)]
     if not cleaned:
-        return f"- {fallback}"
+        return f"- {_md_safe(fallback)}"
     return "\n".join(f"- {item}" for item in cleaned)
 
 
 def _numbered(items: list[str], fallback: str = "None specified.") -> str:
-    cleaned = [item.strip() for item in items if item and item.strip()]
+    cleaned = [_md_safe(item) for item in items if item and _md_safe(item)]
     if not cleaned:
-        return f"1. {fallback}"
+        return f"1. {_md_safe(fallback)}"
     return "\n".join(f"{idx}. {item}" for idx, item in enumerate(cleaned, start=1))
 
 
 def _checklist(items: list[str], fallback: str = "Verify changes pass existing checks.") -> str:
-    cleaned = [item.strip() for item in items if item and item.strip()]
+    cleaned = [_md_safe(item) for item in items if item and _md_safe(item)]
     if not cleaned:
-        return f"- [ ] {fallback}"
+        return f"- [ ] {_md_safe(fallback)}"
     return "\n".join(f"- [ ] {item}" for item in cleaned)
 
 
@@ -154,7 +175,9 @@ def _context_lines(spec: PromptSpec) -> list[str]:
     if spec.files_mentioned:
         lines.append(f"Files mentioned: {', '.join(spec.files_mentioned)}")
     if spec.scope:
-        lines.append(f"Scope: {', '.join(spec.scope)}")
+        scope_items = [item.strip().rstrip(".") for item in spec.scope if item and item.strip()]
+        if scope_items:
+            lines.append(f"Scope: {'; '.join(scope_items)}")
     for key, value in spec.context_hints.items():
         if value:
             lines.append(f"{key}: {value}")
@@ -199,22 +222,29 @@ def _build_plan_steps(spec: PromptSpec) -> list[str]:
     return [inspect_step, design_step, implement_step, verify_step]
 
 
+def _xml_safe(text: str) -> str:
+    """Escape XML special characters and collapse newlines/fences in user text."""
+    collapsed = re.sub(r"[\r\n]+", " ", text).strip()
+    collapsed = _FENCE_RE.sub("'''", collapsed)
+    return xml_escape(collapsed)
+
+
 def _format_claude_code(spec: PromptSpec) -> str:
     objective_body = spec.summary or spec.intent
     context_items = _context_lines(spec)
-    context_xml = "\n".join(f"  - {xml_escape(line)}" for line in context_items)
+    context_xml = "\n".join(f"  - {_xml_safe(line)}" for line in context_items)
 
     req_items = spec.requirements or [spec.intent]
-    req_xml = "\n".join(f"  - {xml_escape(item)}" for item in req_items)
+    req_xml = "\n".join(f"  - {_xml_safe(item)}" for item in req_items)
 
     constraint_items = spec.constraints or [
         "Keep changes minimal and aligned with existing repository conventions.",
         "Do not introduce unnecessary dependencies or unrelated refactors.",
     ]
-    constraints_xml = "\n".join(f"  - {xml_escape(item)}" for item in constraint_items)
+    constraints_xml = "\n".join(f"  - {_xml_safe(item)}" for item in constraint_items)
 
     verify_items = spec.acceptance_criteria or [_verification_command(spec)]
-    verify_xml = "\n".join(f"  - {xml_escape(item)}" for item in verify_items)
+    verify_xml = "\n".join(f"  - {_xml_safe(item)}" for item in verify_items)
 
     open_items: list[str] = []
     for item in spec.ambiguities:
@@ -223,12 +253,12 @@ def _format_claude_code(spec: PromptSpec) -> str:
         open_items.append(f"Assumption: {item}")
     if not open_items:
         open_items.append("None identified.")
-    open_xml = "\n".join(f"  - {xml_escape(item)}" for item in open_items)
+    open_xml = "\n".join(f"  - {_xml_safe(item)}" for item in open_items)
 
     return "\n".join(
         [
             "<objective>",
-            f"  {xml_escape(objective_body)}",
+            f"  {_xml_safe(objective_body)}",
             "</objective>",
             "",
             "<context>",
@@ -255,7 +285,7 @@ def _format_claude_code(spec: PromptSpec) -> str:
 
 
 def _format_antigravity(spec: PromptSpec) -> str:
-    objective = spec.summary or spec.intent
+    objective = _md_safe(spec.summary or spec.intent)
     context_block = _bullets(_context_lines(spec))
     plan_block = _numbered(_build_plan_steps(spec))
     req_block = _bullets(spec.requirements or [spec.intent])
@@ -277,7 +307,7 @@ def _format_antigravity(spec: PromptSpec) -> str:
 
     return "\n".join(
         [
-            f"# Task Brief: {spec.task_type.title()}",
+            f"# Task Brief: {_md_safe(spec.task_type.title())}",
             "",
             "## Objective",
             objective,
@@ -305,20 +335,22 @@ def _format_antigravity(spec: PromptSpec) -> str:
 
 def _format_codex(spec: PromptSpec) -> str:
     sections: list[str] = [
-        f"TASK ({spec.task_type.upper()} | risk={spec.risk_level}):",
-        spec.summary or spec.intent,
+        f"TASK ({_md_safe(spec.task_type.upper())} | risk={_md_safe(spec.risk_level)}):",
+        _md_safe(spec.summary or spec.intent),
         "",
     ]
 
     if spec.files_mentioned:
-        sections.extend(["FILES:", ", ".join(spec.files_mentioned), ""])
+        sections.extend(["FILES:", ", ".join(_md_safe(f) for f in spec.files_mentioned), ""])
 
     if spec.tech_stack:
-        sections.extend(["TECH STACK:", ", ".join(spec.tech_stack), ""])
+        sections.extend(["TECH STACK:", ", ".join(_md_safe(t) for t in spec.tech_stack), ""])
 
     if spec.context_hints:
         sections.append("CONTEXT:")
-        sections.extend(f"- {k}: {v}" for k, v in spec.context_hints.items() if v)
+        sections.extend(
+            f"- {_md_safe(k)}: {_md_safe(v)}" for k, v in spec.context_hints.items() if v
+        )
         sections.append("")
 
     sections.extend(
@@ -338,7 +370,7 @@ def _format_codex(spec: PromptSpec) -> str:
             "EXECUTION PROTOCOL:",
             "1. Inspect the relevant code and tests before editing.",
             "2. Apply minimal, idiomatic edits that meet every requirement above.",
-            f"3. Run verification: {_verification_command(spec)}",
+            f"3. Run verification: {_md_safe(_verification_command(spec))}",
             "4. Summarize changed files and exact verification results.",
         ]
     )
@@ -354,22 +386,22 @@ def _format_codex(spec: PromptSpec) -> str:
 
 def _format_cursor(spec: PromptSpec) -> str:
     file_refs = (
-        " ".join(f"@{f}" for f in spec.files_mentioned)
+        " ".join(f"@{_md_safe(f)}" for f in spec.files_mentioned)
         if spec.files_mentioned
         else "Workspace files (locate relevant modules first)"
     )
     sections = [
-        f"## Goal ({spec.task_type} — {spec.risk_level} risk)",
-        spec.summary or spec.intent,
+        f"## Goal ({_md_safe(spec.task_type)} — {_md_safe(spec.risk_level)} risk)",
+        _md_safe(spec.summary or spec.intent),
         "",
         "## Workspace References",
         f"- Files: {file_refs}",
     ]
     if spec.tech_stack:
-        sections.append(f"- Stack: {', '.join(spec.tech_stack)}")
+        sections.append(f"- Stack: {', '.join(_md_safe(t) for t in spec.tech_stack)}")
     for k, v in spec.context_hints.items():
         if v:
-            sections.append(f"- {k}: {v}")
+            sections.append(f"- {_md_safe(k)}: {_md_safe(v)}")
 
     sections.extend(
         [
@@ -399,7 +431,7 @@ def _format_cursor(spec: PromptSpec) -> str:
 
 def _format_windsurf(spec: PromptSpec) -> str:
     sections = [
-        f"## Cascade Task: {spec.summary or spec.intent}",
+        f"## Cascade Task: {_md_safe(spec.summary or spec.intent)}",
         "",
         "### Context",
         _bullets(_context_lines(spec)),
@@ -430,10 +462,14 @@ def _format_windsurf(spec: PromptSpec) -> str:
 
 
 def _format_aider(spec: PromptSpec) -> str:
-    files = ", ".join(spec.files_mentioned) if spec.files_mentioned else "(identify target files)"
+    files = (
+        ", ".join(_md_safe(f) for f in spec.files_mentioned)
+        if spec.files_mentioned
+        else "(identify target files)"
+    )
     lines = [
-        f"Goal: {spec.summary or spec.intent}",
-        f"Type: {spec.task_type} | Risk: {spec.risk_level}",
+        f"Goal: {_md_safe(spec.summary or spec.intent)}",
+        f"Type: {_md_safe(spec.task_type)} | Risk: {_md_safe(spec.risk_level)}",
         f"Target files: {files}",
         "",
         "Required changes:",
@@ -441,7 +477,7 @@ def _format_aider(spec: PromptSpec) -> str:
     ]
     if spec.constraints:
         lines.extend(["", "Constraints:", _bullets(spec.constraints)])
-    lines.extend(["", f"Verify with: {_verification_command(spec)}"])
+    lines.extend(["", f"Verify with: {_md_safe(_verification_command(spec))}"])
     if spec.acceptance_criteria:
         lines.extend(["", "Done when:", _bullets(spec.acceptance_criteria)])
     if spec.ambiguities:
@@ -450,7 +486,7 @@ def _format_aider(spec: PromptSpec) -> str:
 
 
 def _format_gemini_cli(spec: PromptSpec) -> str:
-    title = spec.summary or spec.intent
+    title = _md_safe(spec.summary or spec.intent)
     sections = [
         f"# {title}",
         "",
@@ -458,7 +494,10 @@ def _format_gemini_cli(spec: PromptSpec) -> str:
         _bullets(_context_lines(spec)),
         "",
         "## Scope",
-        _bullets(spec.scope, fallback=f"Limit changes to the {spec.task_type} task described above."),
+        _bullets(
+            spec.scope,
+            fallback=f"Limit changes to the {_md_safe(spec.task_type)} task described above.",
+        ),
         "",
         "## Requirements",
         _bullets(spec.requirements or [spec.intent]),
@@ -482,17 +521,17 @@ def _format_gemini_cli(spec: PromptSpec) -> str:
 
 
 def _format_copilot(spec: PromptSpec) -> str:
-    context_parts = [f"type={spec.task_type}", f"risk={spec.risk_level}"]
+    context_parts = [f"type={_md_safe(spec.task_type)}", f"risk={_md_safe(spec.risk_level)}"]
     if spec.tech_stack:
-        context_parts.append(f"stack={', '.join(spec.tech_stack)}")
+        context_parts.append(f"stack={', '.join(_md_safe(t) for t in spec.tech_stack)}")
     if spec.files_mentioned:
-        context_parts.append(f"files={', '.join(spec.files_mentioned)}")
+        context_parts.append(f"files={', '.join(_md_safe(f) for f in spec.files_mentioned)}")
     if spec.context_hints.get("repo_name"):
-        context_parts.append(f"repo={spec.context_hints['repo_name']}")
+        context_parts.append(f"repo={_md_safe(spec.context_hints['repo_name'])}")
 
     lines = [
         f"**Context:** {'; '.join(context_parts)}",
-        f"**Task:** {spec.summary or spec.intent}",
+        f"**Task:** {_md_safe(spec.summary or spec.intent)}",
     ]
     if spec.requirements:
         lines.extend(["", "**Requirements:**", _bullets(spec.requirements)])
@@ -512,21 +551,26 @@ def _format_copilot(spec: PromptSpec) -> str:
 
 
 def _format_generic(spec: PromptSpec) -> str:
-    stack = ", ".join(spec.tech_stack) if spec.tech_stack else "Not specified"
-    files = ", ".join(spec.files_mentioned) if spec.files_mentioned else "Not specified"
+    stack = ", ".join(_md_safe(t) for t in spec.tech_stack) if spec.tech_stack else "Not specified"
+    files = (
+        ", ".join(_md_safe(f) for f in spec.files_mentioned)
+        if spec.files_mentioned
+        else "Not specified"
+    )
+    summary = _md_safe(spec.summary or spec.intent)
 
     sections = [
-        f"# Specification: {spec.summary or spec.intent}",
+        f"# Specification: {summary}",
         "",
         "| Field | Value |",
         "| --- | --- |",
-        f"| Task Type | `{spec.task_type}` |",
-        f"| Risk Level | `{spec.risk_level}` |",
+        f"| Task Type | `{_md_safe(spec.task_type)}` |",
+        f"| Risk Level | `{_md_safe(spec.risk_level)}` |",
         f"| Tech Stack | {stack} |",
         f"| Files Mentioned | {files} |",
         "",
         "## Summary",
-        spec.summary or spec.intent,
+        summary,
         "",
         "## Scope",
         _bullets(spec.scope, fallback="To be confirmed during codebase inspection."),

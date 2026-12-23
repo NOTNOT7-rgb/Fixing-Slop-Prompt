@@ -152,6 +152,74 @@ class TestMCPServer(unittest.TestCase):
         self.assertEqual(len(responses), 1)
         self.assertIn("error", responses[0])
 
+    def test_tools_call_repo_path_outside_cwd_rejected(self) -> None:
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+
+            os.environ.pop("SLOPFIX_ALLOWED_REPOS", None)
+            responses = _run_mcp_messages(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 101,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "analyze_slop_prompt",
+                                "arguments": {
+                                    "raw_prompt": "fix bug",
+                                    "repo_path": "/etc",
+                                },
+                            },
+                        }
+                    )
+                ]
+            )
+        self.assertEqual(len(responses), 1)
+        result = responses[0]["result"]
+        assert isinstance(result, dict)
+        self.assertTrue(result.get("isError"))
+        self.assertIn("SLOPFIX_ALLOWED_REPOS", result["content"][0]["text"])
+
+    def test_tools_call_sibling_prefix_bypass_rejected(self) -> None:
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            allowed = Path(tmp) / "allowed"
+            evil = Path(tmp) / "allowed-evil"
+            allowed.mkdir()
+            evil.mkdir()
+            with mock.patch.dict(
+                os.environ,
+                {"SLOPFIX_ALLOWED_REPOS": str(allowed)},
+                clear=False,
+            ):
+                responses = _run_mcp_messages(
+                    [
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 102,
+                                "method": "tools/call",
+                                "params": {
+                                    "name": "analyze_slop_prompt",
+                                    "arguments": {
+                                        "raw_prompt": "fix bug",
+                                        "repo_path": str(evil),
+                                    },
+                                },
+                            }
+                        )
+                    ]
+                )
+        self.assertEqual(len(responses), 1)
+        result = responses[0]["result"]
+        assert isinstance(result, dict)
+        self.assertTrue(result.get("isError"))
+        self.assertIn("SLOPFIX_ALLOWED_REPOS", result["content"][0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

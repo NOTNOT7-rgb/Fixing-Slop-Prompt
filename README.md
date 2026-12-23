@@ -3,7 +3,7 @@
 Translate vague, messy "slop prompts" into crisp, structured, high-signal technical specifications tailored for modern coding agents.
 
 - **Zero required dependencies** — pure Python 3.11+ standard library.
-- **Deterministic by default** — instant offline translation with optional LLM refinement.
+- **Deterministic by default** — instant offline scaffold with optional AI rewrite via `--llm`.
 - **Repo-aware** — optionally inspects your repository to attach stack, test runner, and git branch hints.
 - **Agent-native formatting** — distinct, idiomatic output for 9 coding agents.
 - **Safe-by-default handoff** — dry-run by default, no `shell=True`, never prints or leaks API secrets.
@@ -13,48 +13,94 @@ Translate vague, messy "slop prompts" into crisp, structured, high-signal techni
 
 ## Before & After
 
-**Before (slop):**
+**Before (raw slop prompt):**
 
 ```text
 bro plz fix my login bug its kinda broken in src/auth.py somehow just make it work asap
 ```
 
-**After (`slopfix translate ... -t claude-code`):**
+`slopfix` has two modes so beginners immediately know what they get with and without an API key:
+
+### 1. Offline Scaffold (deterministic, no API key)
+
+Exact output from:
+
+```bash
+PYTHONPATH=src python3 -m slopfix translate "bro plz fix my login bug its kinda broken in src/auth.py somehow just make it work asap" -t claude-code
+```
+
+`stderr` notice:
+
+```text
+[mode: offline deterministic template — pass --llm for AI rewrite]
+```
+
+`stdout`:
 
 ```xml
 <objective>
-Fix the broken login flow in src/auth.py.
+  Fix my login bug its broken in src/auth.py
 </objective>
 
 <context>
-- Task type: bugfix
-- Risk level: medium
-- Files mentioned: src/auth.py
+  - Task type: bugfix
+  - Risk level: high
+  - Files mentioned: src/auth.py
+  - Scope: Primary files: src/auth.py; Identify root cause, apply targeted fix, and add regression coverage
 </context>
 
 <requirements>
-- Reproduce and diagnose the login failure in src/auth.py.
-- Implement the minimal root-cause fix without regressing valid auth flows.
-- Preserve existing API contracts and error semantics.
+  - Inspect `src/auth.py` and isolate the root cause of the reported failure.
+  - Apply a minimal, targeted fix in `src/auth.py` and add regression coverage.
 </requirements>
 
 <constraints>
-- Keep changes minimal and scoped to the task.
-- Do not introduce unrelated refactors or new dependencies.
+  - Keep changes minimal, focused, and scoped to the task.
+  - Do not introduce breaking changes to existing public interfaces unless explicitly requested.
 </constraints>
 
 <verification>
-- Verify the previously failing login scenario now passes.
-- Run the relevant unit/integration tests for authentication.
+  - Root cause of the reported issue is identified and clearly explained.
+  - The bug is resolved with a minimal fix and no unrelated modifications.
+  - A regression test reproduces the failure before the fix and passes after.
+  - Changes are strictly focused on src/auth.py (and directly related tests).
+  - Relevant automated tests and checks pass without errors.
 </verification>
 
 <open_questions>
-- What exact error message, HTTP status, or stack trace occurs on login?
-- Are there specific user roles, token states, or edge cases affected?
+  - Clarify: Contains vague phrasing without concrete failure details or target state (specify expected vs. actual behavior).
+  - Clarify: No error message, reproduction steps, or trigger condition provided for the bug.
+  - Assumption: Follow existing repository architecture, naming, and style conventions.
+  - Assumption: Keep changes self-contained and avoid introducing unnecessary dependencies.
+  - Assumption: Prefer reproducing the issue locally before applying a fix.
 </open_questions>
 ```
 
-The same prompt formatted for **Antigravity** (`-t antigravity`) produces a structured task brief with `Objective`, `Repository Context`, `Step-by-Step Plan`, `Requirements`, `Constraints & Guardrails`, `Verification & Acceptance Criteria`, and `Open Questions / Assumptions`. See [examples/slop_prompts.md](examples/slop_prompts.md) for more end-to-end examples.
+### 2. AI Rewrite (`--llm`, illustrative example)
+
+Passing `--llm` with a configured provider refines the intermediate `PromptSpec` into cleaner prose and tighter engineering steps before rendering:
+
+`stderr` notice:
+
+```text
+[mode: LLM-refined via openai]
+```
+
+Illustrative `stdout` excerpt:
+
+```xml
+<objective>
+  Diagnose and fix the broken login flow in src/auth.py with minimal, targeted changes.
+</objective>
+
+<requirements>
+  - Reproduce the login failure path in src/auth.py and identify the root cause.
+  - Implement a minimal fix that restores expected authentication behavior.
+  - Add a regression test covering the previously failing login scenario.
+</requirements>
+```
+
+See [examples/slop_prompts.md](examples/slop_prompts.md) for more end-to-end examples across Claude Code, Antigravity, and Codex.
 
 ---
 
@@ -62,19 +108,27 @@ The same prompt formatted for **Antigravity** (`-t antigravity`) produces a stru
 
 | Target | Aliases | Output Format | Default CLI Command | Best For |
 | --- | --- | --- | --- | --- |
-| `claude-code` | `claude`, `cc` | XML-tagged spec | `claude -p` | Agentic execution with explicit sections and verification |
-| `antigravity` | `agy`, `antigravity-ide` | Structured task brief | `agy` / copy-paste | Multi-step planning, guardrails, and clear acceptance criteria |
-| `codex` | `openai-codex`, `codex-cli` | Imperative test-driven spec | `codex exec` | Concise, action-first CLI runs |
+| `claude-code` | `claude`, `cc` | XML-tagged spec | `claude -p` (stdin) | Agentic execution with explicit sections and verification |
+| `antigravity` | `agy`, `antigravity-ide` | Structured task brief | copy-paste / MCP | Multi-step planning, guardrails, and clear acceptance criteria |
+| `codex` | `openai-codex`, `codex-cli` | Imperative test-driven spec | `codex exec` (stdin) | Concise, action-first CLI runs |
 | `cursor` | `cursor-agent` | Workspace-anchored Markdown | — | IDE edits with file references and minimal-diff guidance |
 | `windsurf` | `cascade` | Cascade structured Markdown | — | Explicit context, edits, and verification steps |
 | `aider` | — | Direct edit instruction | `aider --message` | Fast, file-targeted edits in a git repo |
-| `gemini-cli` | `gemini` | Structured Markdown | `gemini -p` | Clean sectioned prompts for terminal workflows |
+| `gemini-cli` | `gemini` | Structured Markdown | `gemini -p` (stdin) | Clean sectioned prompts for terminal workflows |
 | `copilot` | `github-copilot`, `copilot-cli` | Compact prompt | `gh copilot suggest` | Focused, high-signal snippets and CLI suggestions |
 | `generic` | `markdown`, `md` | Universal Markdown spec | — | Sharing specs in issues, PRs, or any other tool |
 
 ---
 
 ## Quickstart
+
+### Interactive beginner mode (no arguments)
+
+Running `slopfix` with no arguments launches a quick 3-question interactive prompt in your terminal (task, target agent defaulting to `claude-code`, and optional repo path). When run non-interactively (not a TTY), it prints a friendly welcome with starter commands.
+
+```bash
+slopfix
+```
 
 ### Run directly without installing
 
@@ -101,7 +155,8 @@ echo "kinda wanna refactor payments.py its messy, add tests too" | slopfix trans
 
 | Command | Description |
 | --- | --- |
-| `slopfix translate [prompt]` | Compile a raw prompt into a target-specific agent prompt. Reads from stdin when `prompt` is omitted or `-`. |
+| `slopfix` | Launch the interactive 3-question beginner wizard (TTY) or print quickstart commands (non-TTY). |
+| `slopfix translate [prompt]` | Compile a raw prompt into a target-specific agent prompt. Reads from stdin when `prompt` is omitted or `-`. Always prints a one-line mode notice to `stderr`. |
 | `slopfix analyze [prompt]` | Inspect the intermediate `PromptSpec` (intent, task type, files, criteria, ambiguities, assumptions, risk). |
 | `slopfix targets` | List all supported agent targets and aliases. |
 | `slopfix providers` | Show which optional LLM providers are configured via environment variables (never prints secret values). |
@@ -109,12 +164,12 @@ echo "kinda wanna refactor payments.py its messy, add tests too" | slopfix trans
 
 ### Flags
 
-- `-t`, `--target <agent>` — Target formatter name or alias (default: `claude-code` or `generic`, depending on subcommand).
+- `-t`, `--target <agent>` — Target formatter name or alias (always defaults to `claude-code`).
 - `--repo <PATH>` — Inspect a local repository to enrich `context_hints` (name, detected languages/frameworks, test runner hint, git branch).
 - `--llm` — Run optional LLM refinement on the deterministic `PromptSpec`.
 - `--provider <NAME>` — Force a specific LLM provider (`openai`, `anthropic`, `gemini`).
 - `--model <NAME>` — Override the default model for the chosen LLM provider.
-- `--json` — Emit structured JSON output instead of plain text/Markdown.
+- `--json` — Emit structured JSON output instead of plain text/Markdown (mode notice goes to `stderr` so `stdout` stays valid JSON).
 - `--out <FILE>` — Write the formatted prompt to a file (creates parent directories as needed).
 - `--copy` — Best-effort copy to system clipboard (`pbcopy`, `wl-copy`, `xclip`, or `xsel`).
 - `--run` — Hand off the formatted prompt to the target agent CLI (only when the target has a CLI command and binary on `PATH`).
@@ -143,13 +198,13 @@ slopfix targets --json
 
 ## Optional LLM Refinement
 
-`slopfix` works completely offline using its deterministic rule-based analyzer. If you want an extra polish pass with `--llm`, set one of these environment variables:
+`slopfix` works completely offline using its deterministic rule-based analyzer. To enable optional AI rewrites with `--llm`, copy `.env.example` to `.env` (gitignored; automatically loaded via pure-stdlib `load_dotenv()`, without overriding existing shell env vars) and configure one of these providers:
 
 | Provider | Environment Variables | Notes |
 | --- | --- | --- |
-| OpenAI / compatible | `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`) | Works with OpenAI and any OpenAI-compatible endpoint (e.g., Ollama, vLLM, OpenRouter). |
-| Anthropic | `ANTHROPIC_API_KEY` | Calls the Anthropic Messages API over stdlib `urllib.request`. |
-| Gemini | `GEMINI_API_KEY` | Calls the Gemini `generateContent` API over stdlib `urllib.request`. |
+| OpenAI / compatible | `OPENAI_API_KEY` (+ optional `OPENAI_BASE_URL`, `SLOPFIX_OPENAI_MODEL`) | Works with OpenAI and any OpenAI-compatible endpoint (HTTPS required except `localhost`, `127.0.0.1`, `::1`, e.g., Ollama). |
+| Anthropic | `ANTHROPIC_API_KEY` (+ optional `SLOPFIX_ANTHROPIC_MODEL`) | Calls the Anthropic Messages API over stdlib `urllib.request`. |
+| Gemini | `GEMINI_API_KEY` (+ optional `SLOPFIX_GEMINI_MODEL`) | Calls the Gemini `generateContent` API over stdlib `urllib.request`. |
 
 If `--llm` is requested without an available API key, `slopfix` fails loudly with a clear error message instead of silently degrading or leaking secrets.
 
@@ -162,6 +217,8 @@ If `--llm` is requested without an available API key, `slopfix` fails loudly wit
 - `translate_slop_prompt(raw_prompt, target="claude-code", repo_path=None)`
 - `analyze_slop_prompt(raw_prompt, repo_path=None)`
 - `list_agent_targets()`
+
+By default, MCP `repo_path` inspection is restricted to the current working directory. Set `SLOPFIX_ALLOWED_REPOS` (path-separator-delimited, see `.env.example`) to explicitly allow additional repository roots.
 
 Add it to your MCP configuration (Claude Code, Antigravity, Cursor, or any MCP client):
 
@@ -197,8 +254,9 @@ If you have not installed the package globally, run it directly with `PYTHONPATH
 ## Safe-by-Default Handoff Design
 
 - **Dry-run by default**: `dispatch_to_agent()` returns the resolved command and metadata without executing anything unless `execute=True` (or `--run` on the CLI) is explicitly requested.
-- **No `shell=True`**: All subprocess invocations (clipboard utilities and agent handoff commands) pass argument lists directly.
+- **No `shell=True`**: All subprocess calls (clipboard utilities and agent handoff commands) pass argument lists directly.
 - **Binary checks first**: Before executing, `shutil.which` verifies the target CLI exists on `PATH` and returns a clean error if missing.
+- **Untrusted input isolation**: User prompts are neutralized against Markdown/XML section spoofing in formatted output and wrapped in `<untrusted_spec>` tags when sent to an LLM.
 - **Secret hygiene**: `providers` and `llm.py` inspect environment variable presence only and never print, log, or embed API keys in prompts or errors.
 
 ---

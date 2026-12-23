@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 from typing import Any, TextIO
 
 from slopfix.analyzer import analyze_prompt
@@ -102,6 +104,41 @@ def _text_content(text: str, *, is_error: bool = False) -> dict[str, Any]:
     return payload
 
 
+def _get_allowed_repo_roots() -> list[Path]:
+    raw = os.environ.get("SLOPFIX_ALLOWED_REPOS", "").strip()
+    if raw:
+        roots = [
+            Path(entry).expanduser().resolve()
+            for entry in raw.split(os.pathsep)
+            if entry.strip()
+        ]
+        if roots:
+            return roots
+    return [Path.cwd().resolve()]
+
+
+def _validate_repo_path(repo_path: Any) -> tuple[str | None, str | None]:
+    if repo_path is None:
+        return None, None
+    if not isinstance(repo_path, str):
+        return None, "Parameter 'repo_path' must be a string or null."
+    if not repo_path.strip():
+        return None, None
+
+    target = Path(repo_path).expanduser().resolve()
+    allowed_roots = _get_allowed_repo_roots()
+    if any(target.is_relative_to(root) for root in allowed_roots):
+        return str(target), None
+
+    roots_str = os.pathsep.join(str(r) for r in allowed_roots)
+    return (
+        None,
+        f"Access denied for repo_path '{repo_path}'. It is outside the allowed "
+        f"roots ({roots_str}). Set SLOPFIX_ALLOWED_REPOS to allow additional "
+        "repository directories.",
+    )
+
+
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "translate_slop_prompt":
         raw_prompt = arguments.get("raw_prompt")
@@ -116,11 +153,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _text_content(
                 "Parameter 'target' must be a string.", is_error=True
             )
-        repo_path = arguments.get("repo_path")
-        if repo_path is not None and not isinstance(repo_path, str):
-            return _text_content(
-                "Parameter 'repo_path' must be a string or null.", is_error=True
-            )
+        repo_path, repo_err = _validate_repo_path(arguments.get("repo_path"))
+        if repo_err is not None:
+            return _text_content(repo_err, is_error=True)
         spec = analyze_prompt(raw_prompt, repo_path=repo_path)
         translated = format_prompt(spec, target=target)
         return _text_content(translated.prompt)
@@ -131,11 +166,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _text_content(
                 "Parameter 'raw_prompt' must be a non-empty string.", is_error=True
             )
-        repo_path = arguments.get("repo_path")
-        if repo_path is not None and not isinstance(repo_path, str):
-            return _text_content(
-                "Parameter 'repo_path' must be a string or null.", is_error=True
-            )
+        repo_path, repo_err = _validate_repo_path(arguments.get("repo_path"))
+        if repo_err is not None:
+            return _text_content(repo_err, is_error=True)
         spec = analyze_prompt(raw_prompt, repo_path=repo_path)
         return _text_content(json.dumps(spec.to_dict(), indent=2))
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+MAX_PROMPT_CHARS = 16_000
+
 
 @dataclass
 class PromptSpec:

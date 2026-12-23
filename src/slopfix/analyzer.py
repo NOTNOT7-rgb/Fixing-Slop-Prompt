@@ -541,40 +541,72 @@ def _split_clauses(cleaned_text: str) -> list[str]:
     return _dedupe(clauses)
 
 
+_INLINE_CONSTRAINT_SPLIT_RE = re.compile(
+    r"(?:,\s*|\s+)(?=(?:don'?t|do not|must not|should not|shouldn'?t|never|without|avoid|no breaking|keep\s+(?:the\s+)?existing|preserve\s+(?:the\s+)?existing)\b)",
+    re.IGNORECASE,
+)
+
+
 def _extract_requirements_and_constraints(
     cleaned_text: str, raw_text: str, task_type: str
 ) -> tuple[list[str], list[str]]:
-    """Separate actionable requirements from explicit constraints."""
+    """Separate actionable requirements from explicit constraints without duplication."""
     clauses = _split_clauses(cleaned_text)
     requirements: list[str] = []
     constraints: list[str] = []
 
     for clause in clauses:
-        lowered = clause.lower()
-        # Split inline "without ..." or "don't ..." trailing constraint hints when possible.
-        if any(cue in lowered for cue in _CONSTRAINT_CUES):
-            constraints.append(clause)
-        else:
-            requirements.append(clause)
+        parts = _INLINE_CONSTRAINT_SPLIT_RE.split(clause)
+        for idx, part in enumerate(parts):
+            piece = part.strip(" ,;-")
+            if len(piece) < 4:
+                continue
+            normalized = piece[0].upper() + piece[1:]
+            lowered = piece.lower()
+            if any(cue in lowered for cue in _CONSTRAINT_CUES) or (
+                idx > 0 and re.match(r"^(?:don'?t|do not|must not|should not|shouldn'?t|never|without|avoid|no breaking|keep|preserve)\b", lowered)
+            ):
+                constraints.append(normalized)
+            else:
+                requirements.append(normalized)
 
-    # Also scan raw text for explicit negative clauses that slop stripping might shorten.
+    # Deduplicate each list and avoid re-adding raw matches already covered.
+    requirements = _dedupe(requirements)
+    constraints = _dedupe(constraints)
+
+    # Remove any requirement that is identical to or strictly contained in a constraint (or vice versa).
+    constraint_keys = {c.lower().rstrip(".!?") for c in constraints}
+    requirements = [r for r in requirements if r.lower().rstrip(".!?") not in constraint_keys]
+
+    # Scan raw text only for explicit negative clauses not already covered by extracted constraints.
     raw_matches = re.findall(
         r"\b((?:don'?t|do not|never|without|must not|avoid|no breaking)\s+[^.!?\n;,]+)",
         raw_text,
         flags=re.IGNORECASE,
     )
     for match in raw_matches:
-        normalized = _strip_slop(match)
-        if len(normalized) >= 5:
+        normalized = _strip_slop(match).strip(" ,;-")
+        if len(normalized) < 5:
+            continue
+        candidate_key = normalized.lower().rstrip(".!?")
+        already_covered = any(
+            candidate_key == existing.lower().rstrip(".!?")
+            or candidate_key in existing.lower()
+            or existing.lower().rstrip(".!?") in candidate_key
+            for existing in constraints
+        )
+        if not already_covered:
             constraints.append(normalized[0].upper() + normalized[1:])
 
-    requirements = _dedupe(requirements)
     constraints = _dedupe(constraints)
 
-    if not requirements and cleaned_text:
-        requirements = [cleaned_text[0].upper() + cleaned_text[1:]]
     if not requirements:
-        requirements = [f"Clarify and complete the requested {task_type} change."]
+        if cleaned_text and not any(c.lower().rstrip(".!?") == cleaned_text.lower().rstrip(".!?") for c in constraints):
+            requirements = [cleaned_text[0].upper() + cleaned_text[1:]]
+        else:
+            requirements = [
+                f"Define the target scope and expected behavior for this {task_type} request before editing."
+            ]
 
     if not constraints:
         constraints = [
@@ -582,18 +614,36 @@ def _extract_requirements_and_constraints(
             "Do not introduce breaking changes to existing public interfaces unless explicitly requested.",
         ]
 
+    # Final strict cross-list dedupe guard (prefer Constraints if any collision remains).
+    final_constraint_keys = {c.lower().rstrip(".!?") for c in constraints}
+    requirements = [r for r in requirements if r.lower().rstrip(".!?") not in final_constraint_keys]
+    if not requirements:
+        requirements = [
+            f"Confirm the exact {task_type} goal and implement only the requested change."
+        ]
+
     return requirements, constraints
+
+
+def _is_underspecified(cleaned_text: str) -> bool:
+    """Return True when the prompt has little or no actionable content after slop stripping."""
+    if not cleaned_text:
+        return True
+    words = [w for w in re.findall(r"[A-Za-z0-9_./-]+", cleaned_text) if len(w) > 1]
+    return len(words) < 2
 
 
 def _synthesize_intent_and_summary(cleaned_text: str, task_type: str, files: list[str]) -> tuple[str, str]:
     """Produce concise intent and one-line summary strings."""
-    if not cleaned_text:
+    if _is_underspecified(cleaned_text):
         return (
-            f"Execute a {task_type} task (details need clarification).",
-            "Empty or underspecified prompt requiring clarification.",
+            f"Underspecified {task_type} request — clarify the concrete goal, target files, and expected behavior before making edits.",
+            "Underspecified request — clarify goal before editing.",
         )
 
-    sentence = cleaned_text.rstrip(".!?")
+    # Strip inline trailing constraints from the objective so constraints stay in their own section.
+    head = _INLINE_CONSTRAINT_SPLIT_RE.split(cleaned_text)[0].strip(" ,;-.!?")
+    sentence = head if len(head) >= 4 else cleaned_text.rstrip(".!?")
     sentence = sentence[0].upper() + sentence[1:]
     summary = sentence if len(sentence) <= 120 else sentence[:117].rstrip() + "..."
 
@@ -610,26 +660,26 @@ def _build_scope(files: list[str], task_type: str, tech_stack: list[str]) -> lis
     if files:
         scope.append(f"Primary files: {', '.join(files)}")
     else:
-        scope.append(f"Locate relevant modules for this {task_type} task before editing.")
+        scope.append(f"Locate relevant modules for this {task_type} task before editing")
     if tech_stack:
         scope.append(f"Relevant technologies: {', '.join(tech_stack)}")
     if task_type == "bugfix":
-        scope.append("Identify root cause, apply targeted fix, and add regression coverage.")
+        scope.append("Identify root cause, apply targeted fix, and add regression coverage")
     elif task_type == "refactor":
-        scope.append("Restructure targeted code while preserving observable behavior.")
+        scope.append("Restructure targeted code while preserving observable behavior")
     elif task_type == "docs":
-        scope.append("Update documentation to match current implementation and usage.")
+        scope.append("Update documentation to match current implementation and usage")
     elif task_type == "test":
-        scope.append("Add or update automated tests covering target behavior and edge cases.")
+        scope.append("Add or update automated tests covering target behavior and edge cases")
     elif task_type == "review":
-        scope.append("Inspect code for defects, edge cases, maintainability, and security issues.")
+        scope.append("Inspect code for defects, edge cases, maintainability, and security issues")
     elif task_type == "infra":
-        scope.append("Update configuration/automation safely and validate syntax and execution.")
+        scope.append("Update configuration/automation safely and validate syntax and execution")
     elif task_type == "research":
-        scope.append("Analyze the codebase and report findings without making unintended edits.")
+        scope.append("Analyze the codebase and report findings without making unintended edits")
     else:
-        scope.append("Implement the requested behavior following existing repository patterns.")
-    return scope
+        scope.append("Implement the requested behavior following existing repository patterns")
+    return [item.rstrip(".") for item in scope]
 
 
 def _build_acceptance_criteria(task_type: str, files: list[str], test_runner: str | None) -> list[str]:
@@ -679,6 +729,13 @@ def _detect_ambiguities(raw_prompt: str, cleaned_text: str, task_type: str, file
     ambiguities: list[str] = []
     lowered = raw_prompt.lower()
     words = cleaned_text.split()
+
+    if _is_underspecified(cleaned_text):
+        return [
+            "Which file, module, or feature should be changed or created?",
+            "What exact behavior is happening right now versus what should happen instead?",
+            "How will we verify the task is complete (example input/output, error message, or test command)?",
+        ]
 
     if len(words) < 5:
         ambiguities.append("Prompt is very brief; exact goal, inputs, and expected behavior are underspecified.")
@@ -922,6 +979,49 @@ def inspect_repo(repo_path: str | None) -> dict[str, str]:
     return hints
 
 
+def _synthesize_requirements(task_type: str, files: list[str]) -> list[str]:
+    target = f"`{', '.join(files[:3])}`" if files else "the relevant modules"
+    if task_type == "bugfix":
+        return [
+            f"Inspect {target} and isolate the root cause of the reported failure.",
+            f"Apply a minimal, targeted fix in {target} and add regression coverage.",
+        ]
+    if task_type == "refactor":
+        return [
+            f"Identify complexity or duplication in {target} and plan a minimal restructure.",
+            f"Refactor {target} while preserving observable behavior and public interfaces.",
+        ]
+    if task_type == "test":
+        return [
+            f"Add deterministic unit/integration tests covering nominal and edge cases for {target}.",
+            "Verify new tests fail on broken behavior and pass on current behavior.",
+        ]
+    if task_type == "docs":
+        return [
+            f"Update documentation for {target} to match actual code, flags, and examples.",
+            "Keep explanations concise, accurate, and runnable.",
+        ]
+    if task_type == "review":
+        return [
+            f"Review {target} for correctness bugs, edge cases, maintainability, and security risks.",
+            "Report prioritized findings with specific file/line references and concrete fixes.",
+        ]
+    if task_type == "infra":
+        return [
+            f"Update configuration or automation in {target} safely with minimal blast radius.",
+            "Validate syntax, permissions, and dry-run behavior without exposing secrets.",
+        ]
+    if task_type == "research":
+        return [
+            f"Inspect {target} and gather concrete code references answering the request.",
+            "Summarize findings, tradeoffs, and recommended next steps without editing code.",
+        ]
+    return [
+        f"Implement the requested behavior in {target} following existing repository patterns.",
+        "Handle invalid inputs and edge cases cleanly with clear error messages.",
+    ]
+
+
 def analyze_prompt(
     raw_prompt: str,
     context: dict[str, str] | None = None,
@@ -950,6 +1050,12 @@ def analyze_prompt(
 
     intent, summary = _synthesize_intent_and_summary(cleaned, task_type, files_mentioned)
     requirements, constraints = _extract_requirements_and_constraints(cleaned, original, task_type)
+    if (
+        not _is_underspecified(cleaned)
+        and len(requirements) == 1
+        and requirements[0].lower().rstrip(".!?") == summary.lower().rstrip(".!?")
+    ):
+        requirements = _synthesize_requirements(task_type, files_mentioned)
     scope = _build_scope(files_mentioned, task_type, tech_stack)
     acceptance_criteria = _build_acceptance_criteria(task_type, files_mentioned, context_hints.get("test_runner"))
     ambiguities = _detect_ambiguities(original, cleaned, task_type, files_mentioned)

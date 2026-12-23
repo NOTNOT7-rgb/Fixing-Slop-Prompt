@@ -209,6 +209,66 @@ class TestLLM(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 refine_with_llm(spec, provider="anthropic")
 
+    def test_refine_with_llm_rejects_oversized_prompt(self) -> None:
+        from slopfix.schema import MAX_PROMPT_CHARS
+
+        spec = analyze_prompt("x" * (MAX_PROMPT_CHARS + 10))
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}, clear=True):
+            with self.assertRaises(RuntimeError) as ctx:
+                refine_with_llm(spec, provider="openai")
+        self.assertIn("exceeds", str(ctx.exception).lower())
+
+    def test_refine_with_llm_rejects_non_https_remote_base_url(self) -> None:
+        spec = analyze_prompt("fix login bug")
+        with mock.patch.dict(
+            os.environ,
+            {
+                "OPENAI_API_KEY": "test-key",
+                "OPENAI_BASE_URL": "http://evil.example.com/v1",
+            },
+            clear=True,
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                refine_with_llm(spec, provider="openai")
+        self.assertIn("https", str(ctx.exception).lower())
+
+    def test_load_dotenv_parses_and_respects_existing_env(self) -> None:
+        from slopfix.llm import load_dotenv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            env_file.write_text(
+                "\n".join(
+                    [
+                        "# comment line",
+                        "",
+                        'export TEST_SLOPFIX_A="quoted value"',
+                        "TEST_SLOPFIX_B='single value'",
+                        "TEST_SLOPFIX_C=plain_value",
+                        "TEST_SLOPFIX_EXISTING=from_file",
+                        "not a valid line",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"TEST_SLOPFIX_EXISTING": "from_shell"},
+                clear=True,
+            ):
+                loaded = load_dotenv(env_file)
+                self.assertEqual(loaded, 3)
+                self.assertEqual(os.environ.get("TEST_SLOPFIX_A"), "quoted value")
+                self.assertEqual(os.environ.get("TEST_SLOPFIX_B"), "single value")
+                self.assertEqual(os.environ.get("TEST_SLOPFIX_C"), "plain_value")
+                self.assertEqual(os.environ.get("TEST_SLOPFIX_EXISTING"), "from_shell")
+
+    def test_load_dotenv_missing_file_returns_zero(self) -> None:
+        from slopfix.llm import load_dotenv
+
+        self.assertEqual(load_dotenv("/nonexistent/slopfix-missing/.env"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

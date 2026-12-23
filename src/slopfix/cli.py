@@ -15,8 +15,13 @@ from slopfix.handoff import (
     dispatch_to_agent,
     write_prompt_file,
 )
-from slopfix.llm import list_available_providers, refine_with_llm
+from slopfix.llm import list_available_providers, load_dotenv, refine_with_llm
 from slopfix.mcp_server import run_stdio_server
+
+try:
+    from slopfix.schema import MAX_PROMPT_CHARS
+except ImportError:
+    MAX_PROMPT_CHARS = 16_000
 
 
 def _read_prompt(raw_arg: str | None) -> str:
@@ -24,9 +29,14 @@ def _read_prompt(raw_arg: str | None) -> str:
     if raw_arg is None or raw_arg == "-":
         if sys.stdin is None:
             raise ValueError("No prompt provided and stdin is unavailable.")
-        text = sys.stdin.read()
+        text = sys.stdin.read(MAX_PROMPT_CHARS + 1)
     else:
         text = raw_arg
+
+    if len(text) > MAX_PROMPT_CHARS:
+        raise ValueError(
+            f"Prompt exceeds maximum length of {MAX_PROMPT_CHARS:,} characters."
+        )
 
     text = text.strip()
     if not text:
@@ -69,15 +79,32 @@ def _format_spec_text(spec: Any) -> str:
     return "\n".join(lines)
 
 
+def _emit_mode_notice(*, used_llm: bool, provider_label: str | None = None) -> None:
+    if used_llm:
+        label = provider_label or "auto"
+        print(f"[mode: LLM-refined via {label}]", file=sys.stderr)
+    else:
+        print(
+            "[mode: offline deterministic template — pass --llm for AI rewrite]",
+            file=sys.stderr,
+        )
+
+
 def _cmd_translate(args: argparse.Namespace) -> int:
     raw_prompt = _read_prompt(args.prompt)
     target = resolve_target(args.target)
     spec = analyze_prompt(raw_prompt, repo_path=args.repo)
+    used_llm = False
+    provider_label: str | None = None
     if args.llm:
         spec = refine_with_llm(spec, provider=args.provider, model=args.model)
+        used_llm = True
+        provider_label = spec.context_hints.get("llm_provider") or args.provider or "auto"
 
     translated = format_prompt(spec, target=target.name)
     handoff_cmd = build_handoff_command(translated)
+
+    _emit_mode_notice(used_llm=used_llm, provider_label=provider_label)
 
     out_path: str | None = None
     if args.out:
@@ -302,11 +329,61 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_welcome() -> int:
+    print("Welcome to slopfix — turn messy prompts into clear coding-agent specs.")
+    print("")
+    print("Starter commands:")
+    print('  slopfix translate "fix my login bug in src/auth.py" -t claude-code')
+    print('  slopfix analyze "add dark mode toggle to settings"')
+    print("")
+    print("Run `slopfix --help` to see all commands and options.")
+    return 0
+
+
+def _run_interactive_translate() -> int:
+    print("slopfix interactive mode (press Ctrl+C to cancel)")
+    raw_prompt = input("1. What do you want to build or fix? ").strip()
+    if not raw_prompt:
+        raise ValueError("Prompt cannot be empty.")
+    if len(raw_prompt) > MAX_PROMPT_CHARS:
+        raise ValueError(
+            f"Prompt exceeds maximum length of {MAX_PROMPT_CHARS:,} characters."
+        )
+
+    target_input = input("2. Which agent target? [claude-code]: ").strip()
+    target_name = target_input or "claude-code"
+    target = resolve_target(target_name)
+
+    repo_input = input("3. Optional repo path (Enter to skip): ").strip()
+    repo_path = repo_input or None
+
+    spec = analyze_prompt(raw_prompt, repo_path=repo_path)
+    translated = format_prompt(spec, target=target.name)
+    _emit_mode_notice(used_llm=False)
+    print("")
+    print(translated.prompt)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the ``slopfix`` CLI."""
+    load_dotenv()
+    effective_argv = sys.argv[1:] if argv is None else list(argv)
+    if not effective_argv:
+        try:
+            if sys.stdin is not None and sys.stdin.isatty():
+                return _run_interactive_translate()
+            return _print_welcome()
+        except (EOFError, KeyboardInterrupt):
+            print("", file=sys.stderr)
+            return 130
+        except (ValueError, RuntimeError, OSError) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+
     parser = build_parser()
     try:
-        args = parser.parse_args(argv)
+        args = parser.parse_args(effective_argv)
         return int(args.func(args))
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
