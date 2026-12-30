@@ -148,8 +148,9 @@ class TestInspectRepo(unittest.TestCase):
         info = inspect_repo(repo_root)
         self.assertIsInstance(info, dict)
         self.assertTrue(len(info) > 0)
+        self.assertEqual(info.get("repo_name"), Path(repo_root).name)
         values_joined = " ".join(info.values()).lower()
-        self.assertIn("fixing-slop-prompt", values_joined)
+        self.assertIn(Path(repo_root).name.lower(), values_joined)
 
     def test_inspect_nonexistent_path_does_not_crash(self) -> None:
         info = inspect_repo("/nonexistent/path/that/should/never/exist/slopfix")
