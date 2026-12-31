@@ -263,6 +263,23 @@ If you have not installed the package globally, run it directly with `PYTHONPATH
 
 ---
 
+## Running Tests
+
+The test suite uses only the stdlib `unittest` runner. Run it from the repo root with `src` on `PYTHONPATH`:
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -t .
+```
+
+Alternatively, install the package in editable mode first:
+
+```bash
+python3 -m pip install -e . --no-deps --no-build-isolation
+python3 -m unittest discover -s tests -t .
+```
+
+---
+
 ## Documentation & Examples
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Pipeline diagram, module map, and guide to adding new agent formatters.
