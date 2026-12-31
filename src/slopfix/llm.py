@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 import urllib.error
 import urllib.parse
@@ -35,6 +36,32 @@ _DEFAULT_MODELS: dict[str, str] = {
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _VALID_RISK_LEVELS = {"low", "medium", "high"}
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+_ALLOWED_ENV_KEYS = frozenset(
+    {
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "SLOPFIX_OPENAI_MODEL",
+        "ANTHROPIC_API_KEY",
+        "SLOPFIX_ANTHROPIC_MODEL",
+        "GEMINI_API_KEY",
+        "SLOPFIX_GEMINI_MODEL",
+        "SLOPFIX_ALLOWED_REPOS",
+    }
+)
+_DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
+_MAX_RESPONSE_BYTES = 2_000_000
+_MAX_LLM_ITEM_CHARS = 500
+_MAX_LLM_LIST_ITEMS = 50
+_MAX_LLM_TEXT_CHARS = 1000
+
+_SECRET_REDACTIONS: tuple[tuple[re.Pattern[str], bool], ...] = (
+    (re.compile(r"sk-[A-Za-z0-9_\-]{3,}"), False),
+    (re.compile(r"AIza[0-9A-Za-z_\-]{8,}"), False),
+    (re.compile(r"(?i)(bearer)\s*[A-Za-z0-9._\-]{4,}"), True),
+    (re.compile(r"(?i)((?:api[_-]?key|x-api-key|authorization)\s*[=:]\s*)\S+"), True),
+    (re.compile(r"[A-Za-z0-9+/=_\-]{32,}"), False),
+)
 
 _SYSTEM_INSTRUCTION = (
     "You are a senior software engineer refining a structured coding specification. "
@@ -78,13 +105,18 @@ def load_dotenv(path: str | Path = ".env") -> int:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip()
-        if not _ENV_KEY_RE.match(key):
+        if not _ENV_KEY_RE.match(key) or key not in _ALLOWED_ENV_KEYS:
             continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
             value = value[1:-1]
         if key not in os.environ:
             os.environ.setdefault(key, value)
             loaded += 1
+            if key == "OPENAI_BASE_URL" and value.rstrip("/") != _DEFAULT_OPENAI_BASE_URL:
+                print(
+                    "warning: OPENAI_BASE_URL loaded from .env points to a non-default endpoint.",
+                    file=sys.stderr,
+                )
     return loaded
 
 
@@ -130,6 +162,17 @@ def _validate_openai_base_url(base_url: str) -> str:
     return cleaned
 
 
+def _redact_secrets(text: str) -> str:
+    """Remove key-like strings from provider error details."""
+    redacted = text
+    for pattern, keep_prefix in _SECRET_REDACTIONS:
+        if keep_prefix:
+            redacted = pattern.sub(lambda m: f"{m.group(1)} [REDACTED]", redacted)
+        else:
+            redacted = pattern.sub("[REDACTED]", redacted)
+    return redacted
+
+
 def _format_http_error(exc: urllib.error.HTTPError) -> str:
     detail = ""
     try:
@@ -146,11 +189,13 @@ def _format_http_error(exc: urllib.error.HTTPError) -> str:
                     elif parsed.get("message"):
                         detail = str(parsed["message"]).strip()
             except json.JSONDecodeError:
-                detail = raw_body[:200]
+                detail = raw_body
     except OSError:
         detail = ""
 
-    suffix = f" ({detail[:200]})" if detail else ""
+    if detail:
+        detail = _redact_secrets(detail)[:200]
+    suffix = f" ({detail})" if detail else ""
     if exc.code == 400:
         return (
             f"LLM API returned HTTP 400 (bad request or unsupported model name){suffix}. "
@@ -184,13 +229,70 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    match = re.search(r"\{.*\}", stripped, flags=re.DOTALL)
-    if match:
-        parsed = json.loads(match.group(0))
+    # Find top-level balanced {...} objects in one linear pass.
+    objects: list[str] = []
+    nested_outer: list[str] = []
+    open_indices: list[int] = []
+    in_string = False
+    escaped = False
+    for pos, char in enumerate(stripped):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"' and open_indices:
+            in_string = True
+        elif char == "{":
+            open_indices.append(pos)
+        elif char == "}" and open_indices:
+            start = open_indices.pop()
+            candidate = stripped[start : pos + 1]
+            if not open_indices:
+                objects.append(candidate)
+                nested_outer.clear()
+            elif len(open_indices) == 1:
+                # Balanced object inside an unclosed outer brace.
+                nested_outer.append(candidate)
+
+    candidates = objects if objects else nested_outer
+    if len(candidates) == 1:
+        try:
+            parsed = json.loads(candidates[0])
+        except json.JSONDecodeError:
+            parsed = None
         if isinstance(parsed, dict):
             return parsed
 
     raise RuntimeError("LLM response did not contain a valid JSON object.")
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects that change the scheme, host, or port."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+
+        def _effective_port(parts: urllib.parse.SplitResult) -> int | None:
+            if parts.port is not None:
+                return parts.port
+            if parts.scheme.lower() == "https":
+                return 443
+            if parts.scheme.lower() == "http":
+                return 80
+            return None
+
+        old_origin = (old.scheme.lower(), (old.hostname or "").lower(), _effective_port(old))
+        new_origin = (new.scheme.lower(), (new.hostname or "").lower(), _effective_port(new))
+        if old_origin != new_origin:
+            raise RuntimeError(
+                f"Refusing redirect to a different origin: {new.scheme}://{new.hostname or 'unknown'}"
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int) -> dict[str, Any]:
@@ -201,9 +303,13 @@ def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeo
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
+    opener = urllib.request.build_opener(_SameOriginRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+        with opener.open(req, timeout=timeout) as resp:
+            raw_bytes = resp.read(_MAX_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > _MAX_RESPONSE_BYTES:
+                raise RuntimeError("LLM API response exceeded the maximum allowed size.")
+            raw = raw_bytes.decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         raise RuntimeError(_format_http_error(exc)) from exc
     except urllib.error.URLError as exc:
@@ -283,13 +389,19 @@ def _call_gemini(prompt_text: str, api_key: str, model: str, timeout: int) -> st
 def _clean_str_list(value: Any, fallback: list[str]) -> list[str]:
     if not isinstance(value, list):
         return list(fallback)
-    cleaned = [str(item).strip() for item in value if isinstance(item, (str, int, float)) and str(item).strip()]
+    cleaned = [
+        str(item).strip()[:_MAX_LLM_ITEM_CHARS]
+        for item in value
+        if isinstance(item, (str, int, float)) and str(item).strip()
+    ][:_MAX_LLM_LIST_ITEMS]
     return cleaned if cleaned else list(fallback)
 
 
 def _merge_spec(original: PromptSpec, updates: dict[str, Any]) -> PromptSpec:
     intent = str(updates["intent"]).strip() if isinstance(updates.get("intent"), str) and updates["intent"].strip() else original.intent
     summary = str(updates["summary"]).strip() if isinstance(updates.get("summary"), str) and updates["summary"].strip() else original.summary
+    intent = intent[:_MAX_LLM_TEXT_CHARS]
+    summary = summary[:_MAX_LLM_TEXT_CHARS]
 
     task_type_raw = str(updates.get("task_type", "")).strip().lower()
     task_type = task_type_raw if task_type_raw in VALID_TASK_TYPES else original.task_type
@@ -361,4 +473,6 @@ def refine_with_llm(
         raw_text = _call_gemini(prompt_payload, api_key, selected_model, timeout)
 
     updates = _extract_json_object(raw_text)
-    return _merge_spec(spec, updates)
+    merged = _merge_spec(spec, updates)
+    merged.context_hints["llm_provider"] = selected_provider
+    return merged

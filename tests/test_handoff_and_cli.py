@@ -186,11 +186,15 @@ class TestCLI(unittest.TestCase):
             code, out, err = self._run_cli(["providers"])
             self.assertEqual(code, 0, f"stderr: {err}")
             self.assertIn("openai", out.lower())
+            self.assertNotIn("sk-test", out)
+            self.assertNotIn("sk-test", err)
 
             code, out, err = self._run_cli(["providers", "--json"])
             self.assertEqual(code, 0, f"stderr: {err}")
             data = json.loads(out)
             self.assertIn("openai", data)
+            self.assertNotIn("sk-test", out)
+            self.assertNotIn("sk-test", err)
 
 
 if __name__ == "__main__":
