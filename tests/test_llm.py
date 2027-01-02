@@ -55,10 +55,10 @@ class TestExtractJsonObject(unittest.TestCase):
         result = _extract_json_object(text)
         self.assertEqual(result["summary"], "Refactor parser")
 
-    def test_multiple_json_objects_returns_first(self) -> None:
+    def test_multiple_json_objects_rejected(self) -> None:
         text = '{"summary": "First spec"}\n{"summary": "Second spec"}'
-        result = _extract_json_object(text)
-        self.assertEqual(result["summary"], "First spec")
+        with self.assertRaises(RuntimeError):
+            _extract_json_object(text)
 
     def test_no_json_object_raises_runtime_error(self) -> None:
         with self.assertRaises(RuntimeError):
@@ -107,7 +107,10 @@ class TestLLMProvidersMocked(unittest.TestCase):
         api_body = {"choices": [{"message": {"content": self._refined_json()}}]}
         with (
             mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-fake"}, clear=True),
-            mock.patch("urllib.request.urlopen", return_value=_mock_http_response(api_body)) as m,
+            mock.patch(
+                "urllib.request.OpenerDirector.open",
+                return_value=_mock_http_response(api_body),
+            ) as m,
         ):
             refined = refine_with_llm(self._sample_spec(), provider="openai")
         self.assertEqual(refined.summary, "Fix authentication failure in src/auth.py.")
@@ -118,7 +121,10 @@ class TestLLMProvidersMocked(unittest.TestCase):
         api_body = {"content": [{"type": "text", "text": self._refined_json()}]}
         with (
             mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-fake"}, clear=True),
-            mock.patch("urllib.request.urlopen", return_value=_mock_http_response(api_body)),
+            mock.patch(
+                "urllib.request.OpenerDirector.open",
+                return_value=_mock_http_response(api_body),
+            ),
         ):
             refined = refine_with_llm(self._sample_spec(), provider="anthropic")
         self.assertEqual(refined.summary, "Fix authentication failure in src/auth.py.")
@@ -130,7 +136,10 @@ class TestLLMProvidersMocked(unittest.TestCase):
         }
         with (
             mock.patch.dict(os.environ, {"GEMINI_API_KEY": "AIza-fake"}, clear=True),
-            mock.patch("urllib.request.urlopen", return_value=_mock_http_response(api_body)),
+            mock.patch(
+                "urllib.request.OpenerDirector.open",
+                return_value=_mock_http_response(api_body),
+            ),
         ):
             refined = refine_with_llm(self._sample_spec(), provider="gemini")
         self.assertEqual(refined.summary, "Fix authentication failure in src/auth.py.")
@@ -139,11 +148,20 @@ class TestLLMProvidersMocked(unittest.TestCase):
         openai_body = {"choices": [{"message": {"content": '{"summary": "o"}'}}]}
         anthropic_body = {"content": [{"type": "text", "text": '{"summary": "a"}'}]}
         gemini_body = {"candidates": [{"content": {"parts": [{"text": '{"summary": "g"}'}]}}]}
-        with mock.patch("urllib.request.urlopen", return_value=_mock_http_response(openai_body)):
+        with mock.patch(
+            "urllib.request.OpenerDirector.open",
+            return_value=_mock_http_response(openai_body),
+        ):
             self.assertEqual(_call_openai("prompt", "k", "m", 5), '{"summary": "o"}')
-        with mock.patch("urllib.request.urlopen", return_value=_mock_http_response(anthropic_body)):
+        with mock.patch(
+            "urllib.request.OpenerDirector.open",
+            return_value=_mock_http_response(anthropic_body),
+        ):
             self.assertEqual(_call_anthropic("prompt", "k", "m", 5), '{"summary": "a"}')
-        with mock.patch("urllib.request.urlopen", return_value=_mock_http_response(gemini_body)):
+        with mock.patch(
+            "urllib.request.OpenerDirector.open",
+            return_value=_mock_http_response(gemini_body),
+        ):
             self.assertEqual(_call_gemini("prompt", "k", "m", 5), '{"summary": "g"}')
 
     def test_http_400_401_429_surface_clear_errors(self) -> None:
@@ -157,7 +175,7 @@ class TestLLMProvidersMocked(unittest.TestCase):
                 err = _http_error(code, reason, body)
                 with (
                     mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-fake"}, clear=True),
-                    mock.patch("urllib.request.urlopen", side_effect=err),
+                    mock.patch("urllib.request.OpenerDirector.open", side_effect=err),
                     self.assertRaises(RuntimeError) as ctx,
                 ):
                     refine_with_llm(self._sample_spec(), provider="openai")
@@ -168,7 +186,10 @@ class TestLLMProvidersMocked(unittest.TestCase):
     def test_malformed_json_http_body_raises_clean_runtime_error(self) -> None:
         with (
             mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test-fake"}, clear=True),
-            mock.patch("urllib.request.urlopen", return_value=_mock_http_response("not-json{{{")),
+            mock.patch(
+                "urllib.request.OpenerDirector.open",
+                return_value=_mock_http_response("not-json{{{"),
+            ),
             self.assertRaises(RuntimeError) as ctx,
         ):
             refine_with_llm(self._sample_spec(), provider="openai")
@@ -177,7 +198,7 @@ class TestLLMProvidersMocked(unittest.TestCase):
     def test_model_env_override_used_in_payload(self) -> None:
         captured: dict = {}
 
-        def fake_urlopen(req, timeout=30):
+        def fake_open(_self, req, timeout=30):
             captured["body"] = json.loads(req.data.decode("utf-8"))
             return _mock_http_response(
                 {"choices": [{"message": {"content": self._refined_json()}}]}
@@ -189,7 +210,11 @@ class TestLLMProvidersMocked(unittest.TestCase):
                 {"OPENAI_API_KEY": "sk-test-fake", "SLOPFIX_OPENAI_MODEL": "custom-model-x"},
                 clear=True,
             ),
-            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            mock.patch(
+                "urllib.request.OpenerDirector.open",
+                side_effect=fake_open,
+                autospec=True,
+            ),
         ):
             refine_with_llm(self._sample_spec(), provider="openai")
         self.assertEqual(captured["body"]["model"], "custom-model-x")

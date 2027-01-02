@@ -270,10 +270,10 @@ class TestLLM(unittest.TestCase):
                     [
                         "# comment line",
                         "",
-                        'export TEST_SLOPFIX_A="quoted value"',
-                        "TEST_SLOPFIX_B='single value'",
-                        "TEST_SLOPFIX_C=plain_value",
-                        "TEST_SLOPFIX_EXISTING=from_file",
+                        'export SLOPFIX_OPENAI_MODEL="quoted value"',
+                        "SLOPFIX_ANTHROPIC_MODEL='single value'",
+                        "SLOPFIX_GEMINI_MODEL=plain_value",
+                        "OPENAI_API_KEY=from_file",
                         "not a valid line",
                     ]
                 )
@@ -282,15 +282,15 @@ class TestLLM(unittest.TestCase):
             )
             with mock.patch.dict(
                 os.environ,
-                {"TEST_SLOPFIX_EXISTING": "from_shell"},
+                {"OPENAI_API_KEY": "from_shell"},
                 clear=True,
             ):
                 loaded = load_dotenv(env_file)
                 self.assertEqual(loaded, 3)
-                self.assertEqual(os.environ.get("TEST_SLOPFIX_A"), "quoted value")
-                self.assertEqual(os.environ.get("TEST_SLOPFIX_B"), "single value")
-                self.assertEqual(os.environ.get("TEST_SLOPFIX_C"), "plain_value")
-                self.assertEqual(os.environ.get("TEST_SLOPFIX_EXISTING"), "from_shell")
+                self.assertEqual(os.environ.get("SLOPFIX_OPENAI_MODEL"), "quoted value")
+                self.assertEqual(os.environ.get("SLOPFIX_ANTHROPIC_MODEL"), "single value")
+                self.assertEqual(os.environ.get("SLOPFIX_GEMINI_MODEL"), "plain_value")
+                self.assertEqual(os.environ.get("OPENAI_API_KEY"), "from_shell")
 
     def test_load_dotenv_missing_file_returns_zero(self) -> None:
         from slopfix.llm import load_dotenv

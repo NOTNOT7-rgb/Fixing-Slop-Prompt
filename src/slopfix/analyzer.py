@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tomllib
 from pathlib import Path
 
-from slopfix.schema import PromptSpec
+from slopfix.schema import MAX_PROMPT_CHARS, PromptSpec
 
 VALID_TASK_TYPES = (
     "feature",
@@ -343,8 +344,18 @@ _CONSTRAINT_CUES: tuple[str, ...] = (
 
 _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "auth",
+    "authn",
+    "authenticate",
+    "authenticated",
+    "authenticating",
     "authentication",
     "authorization",
+    "authorize",
+    "authorized",
+    "authorizing",
+    "unauthorized",
+    "unauthorised",
+    "authenticator",
     "login",
     "password",
     "secret",
@@ -352,7 +363,13 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "jwt",
     "oauth",
     "crypto",
+    "decrypt",
+    "decrypted",
+    "decryption",
     "encrypt",
+    "encrypted",
+    "encrypting",
+    "encryption",
     "security",
     "permission",
     "rbac",
@@ -361,11 +378,20 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "stripe",
     "migration",
     "migrate",
+    "migrated",
+    "migrator",
     "drop table",
     "delete",
+    "deleted",
+    "deletion",
     "production",
     "prod",
     "deploy",
+    "deployed",
+    "deployer",
+    "deploying",
+    "deployment",
+    "deployments",
     "schema",
     "database",
 )
@@ -416,14 +442,26 @@ _KNOWN_FILENAMES = {
     ".env",
 }
 
-_FILE_PATH_RE = re.compile(
-    r"(?<![A-Za-z0-9_/:])"
-    r"(?:"
-    r"(?:\./|\.\./)?(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}"
-    r"|(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|java|kt|rb|php|c|cc|cpp|h|hpp|cs|swift|sql|md|json|ya?ml|toml|ini|cfg|env|sh|bash|zsh|html|css|scss|vue|svelte|xml|txt)"
-    r")",
+_FILE_EXTENSION_RE = re.compile(
+    r"^(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|java|kt|rb|php|c|cc|cpp|h|hpp|cs|swift|sql|md|json|ya?ml|toml|ini|cfg|env|sh|bash|zsh|html|css|scss|vue|svelte|xml|txt)$",
     re.IGNORECASE,
 )
+
+_FILE_PATH_TOKEN_RE = re.compile(
+    r"^(?:\.[/\\]|\.\.[/\\])?(?:[A-Za-z0-9_.-]+[/\\])*[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}$"
+)
+
+_DOTTED_TECH_NAMES = {
+    "node.js",
+    "next.js",
+    "vue.js",
+    "nuxt.js",
+    "react.js",
+    "express.js",
+}
+
+_TOKEN_STRIP_CHARS = ".,;:()[]{}<>'\"`"
+_TOKEN_SPLIT_RE = re.compile(r"[\s,;=]+")
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -462,23 +500,39 @@ def _strip_slop(text: str) -> str:
 
 
 def _extract_files(text: str) -> list[str]:
-    """Extract likely file paths mentioned in the prompt."""
+    """Extract likely file paths mentioned in the prompt without backtracking regexes."""
     found: list[str] = []
+    # Cap work on untrusted input.
+    capped = text[:MAX_PROMPT_CHARS]
     # Mask URLs so domain names like api.openai.com aren't misread as files.
-    masked = re.sub(r"https?://\S+", " ", text)
+    masked = re.sub(r"https?://\S+", " ", capped)
 
-    for match in _FILE_PATH_RE.finditer(masked):
-        candidate = match.group(0).strip(".,;:()[]{}<>'\"")
-        # Avoid matching dotted tech names like Next.js or Node.js.
-        if candidate.lower() in {"node.js", "next.js", "vue.js", "nuxt.js", "react.js", "express.js"}:
+    for raw_token in _TOKEN_SPLIT_RE.split(masked):
+        token = raw_token.rstrip(_TOKEN_STRIP_CHARS)
+        # Preserve leading relative path markers (./, .\, ../, ..\) and known dotfiles (.env, .gitignore).
+        token = token.lstrip(",;:()[]{}<>'\"`")
+        if token.lower() not in _KNOWN_FILENAMES and not token.startswith(("./", ".\\", "../", "..\\")):
+            token = token.lstrip(".")
+        if not token or len(token) > 512:
             continue
-        if candidate.startswith("v") and re.fullmatch(r"v\d+(?:\.\d+)+", candidate):
-            continue
-        found.append(candidate)
-
-    for token in re.findall(r"[A-Za-z0-9_.-]+", masked):
         if token.lower() in _KNOWN_FILENAMES:
             found.append(token)
+            continue
+        if token.startswith(("/", "\\")):
+            continue
+        if _FILE_PATH_TOKEN_RE.fullmatch(token) is None:
+            continue
+        # Avoid matching dotted tech names like Next.js or Node.js.
+        if token.lower() in _DOTTED_TECH_NAMES:
+            continue
+        if token.startswith("v") and re.fullmatch(r"v\d+(?:\.\d+)+", token):
+            continue
+        has_sep = "/" in token or "\\" in token
+        filename = token.replace("\\", "/").rsplit("/", 1)[-1]
+        extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
+        if not has_sep and _FILE_EXTENSION_RE.fullmatch(extension) is None:
+            continue
+        found.append(token)
 
     return _dedupe(found)
 
@@ -778,14 +832,22 @@ def _build_assumptions(context_hints: dict[str, str], task_type: str) -> list[st
     return _dedupe(assumptions)
 
 
+def _has_risk_keyword(lowered: str, keyword: str) -> bool:
+    """Match a risk keyword on word boundaries, allowing a simple plural suffix."""
+    return (
+        re.search(rf"(?<![a-z0-9]){re.escape(keyword)}s?(?![a-z0-9])", lowered)
+        is not None
+    )
+
+
 def _assess_risk_level(raw_prompt: str, cleaned_text: str, task_type: str) -> str:
     """Assign risk_level: low | medium | high."""
     lowered = f"{raw_prompt} {cleaned_text}".lower()
-    if any(kw in lowered for kw in _HIGH_RISK_KEYWORDS):
+    if any(_has_risk_keyword(lowered, kw) for kw in _HIGH_RISK_KEYWORDS):
         return "high"
     if task_type in {"infra", "refactor"}:
         return "medium"
-    if any(kw in lowered for kw in _MEDIUM_RISK_KEYWORDS):
+    if any(_has_risk_keyword(lowered, kw) for kw in _MEDIUM_RISK_KEYWORDS):
         return "medium"
     if task_type in {"docs", "test", "research", "review"}:
         return "low"
@@ -795,7 +857,7 @@ def _assess_risk_level(raw_prompt: str, cleaned_text: str, task_type: str) -> st
 def _read_git_branch(repo: Path) -> str | None:
     """Safely detect current git branch without raising."""
     git_dir = repo / ".git"
-    if not git_dir.exists():
+    if git_dir.is_symlink() or not git_dir.exists():
         return None
     try:
         proc = subprocess.run(
@@ -825,6 +887,61 @@ def _read_git_branch(repo: Path) -> str | None:
     return None
 
 
+_MAX_MANIFEST_BYTES = 1024 * 1024
+
+
+def _manifest_path(repo: Path, name: str) -> Path | None:
+    """Return a regular, non-symlinked manifest path within the size limit."""
+    candidate = repo / name
+    try:
+        if candidate.is_symlink() or not candidate.is_file():
+            return None
+        if candidate.stat().st_size > _MAX_MANIFEST_BYTES:
+            return None
+    except OSError:
+        return None
+    return candidate
+
+
+def _read_manifest_text(path: Path) -> str | None:
+    try:
+        with path.open("r", encoding="utf-8", errors="ignore") as handle:
+            return handle.read(_MAX_MANIFEST_BYTES)
+    except OSError:
+        return None
+
+
+def _has_python_source(repo: Path, max_depth: int = 3, max_entries: int = 2000) -> bool:
+    """Check for .py files shallowly without following symlinks."""
+    try:
+        for candidate in repo.glob("*.py"):
+            if not candidate.is_symlink() and candidate.is_file():
+                return True
+    except OSError:
+        pass
+
+    src_dir = repo / "src"
+    try:
+        if src_dir.is_symlink() or not src_dir.is_dir():
+            return False
+    except OSError:
+        return False
+
+    visited = 0
+    for current, dirs, files in os.walk(src_dir, followlinks=False):
+        current_path = Path(current)
+        depth = len(current_path.relative_to(src_dir).parts)
+        if depth >= max_depth:
+            dirs[:] = []
+        dirs[:] = [d for d in dirs if not (current_path / d).is_symlink()]
+        visited += 1 + len(files)
+        if visited > max_entries:
+            break
+        if any(name.endswith(".py") for name in files):
+            return True
+    return False
+
+
 def inspect_repo(repo_path: str | None) -> dict[str, str]:
     """Safely inspect a repository directory for lightweight context hints.
 
@@ -847,12 +964,15 @@ def inspect_repo(repo_path: str | None) -> dict[str, str]:
     test_runner: str | None = None
 
     # Python manifests
-    pyproject = repo / "pyproject.toml"
-    if pyproject.is_file():
+    pyproject = _manifest_path(repo, "pyproject.toml")
+    if pyproject is not None:
         manifests.append("pyproject.toml")
         languages.append("Python")
+        pyproject_text = _read_manifest_text(pyproject)
         try:
-            data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore"))
+            if pyproject_text is None:
+                raise ValueError("manifest unreadable")
+            data = tomllib.loads(pyproject_text)
             project_deps = " ".join(str(d) for d in data.get("project", {}).get("dependencies", []))
             opt_deps = data.get("project", {}).get("optional-dependencies", {})
             all_deps = (project_deps + " " + json.dumps(opt_deps)).lower()
@@ -873,21 +993,24 @@ def inspect_repo(repo_path: str | None) -> dict[str, str]:
         except (OSError, tomllib.TOMLDecodeError, ValueError):
             pass
 
-    if (repo / "requirements.txt").is_file():
+    if _manifest_path(repo, "requirements.txt") is not None:
         manifests.append("requirements.txt")
         languages.append("Python")
 
-    if (repo / "setup.py").is_file():
+    if _manifest_path(repo, "setup.py") is not None:
         manifests.append("setup.py")
         languages.append("Python")
 
     # JavaScript / TypeScript manifests
-    pkg_json = repo / "package.json"
-    if pkg_json.is_file():
+    pkg_json = _manifest_path(repo, "package.json")
+    if pkg_json is not None:
         manifests.append("package.json")
-        languages.append("JavaScript/TypeScript" if (repo / "tsconfig.json").is_file() else "JavaScript")
+        languages.append("JavaScript/TypeScript" if _manifest_path(repo, "tsconfig.json") is not None else "JavaScript")
+        pkg_text = _read_manifest_text(pkg_json)
         try:
-            data = json.loads(pkg_json.read_text(encoding="utf-8", errors="ignore"))
+            if pkg_text is None:
+                raise ValueError("manifest unreadable")
+            data = json.loads(pkg_text)
             deps = {}
             if isinstance(data.get("dependencies"), dict):
                 deps.update(data["dependencies"])
@@ -913,52 +1036,55 @@ def inspect_repo(repo_path: str | None) -> dict[str, str]:
         except (OSError, json.JSONDecodeError, ValueError):
             pass
 
-    if (repo / "tsconfig.json").is_file():
+    if _manifest_path(repo, "tsconfig.json") is not None:
         manifests.append("tsconfig.json")
         languages.append("TypeScript")
 
     # Rust
-    if (repo / "Cargo.toml").is_file():
+    if _manifest_path(repo, "Cargo.toml") is not None:
         manifests.append("Cargo.toml")
         languages.append("Rust")
         if not test_runner:
             test_runner = "cargo test"
 
     # Go
-    if (repo / "go.mod").is_file():
+    if _manifest_path(repo, "go.mod") is not None:
         manifests.append("go.mod")
         languages.append("Go")
         if not test_runner:
             test_runner = "go test ./..."
 
     # Java / Ruby
-    if (repo / "pom.xml").is_file():
+    if _manifest_path(repo, "pom.xml") is not None:
         manifests.append("pom.xml")
         languages.append("Java")
         if not test_runner:
             test_runner = "mvn test"
-    elif (repo / "build.gradle").is_file() or (repo / "build.gradle.kts").is_file():
+    elif _manifest_path(repo, "build.gradle") is not None or _manifest_path(repo, "build.gradle.kts") is not None:
         manifests.append("build.gradle")
         languages.append("Java/Kotlin")
         if not test_runner:
             test_runner = "./gradlew test"
 
-    if (repo / "Gemfile").is_file():
+    if _manifest_path(repo, "Gemfile") is not None:
         manifests.append("Gemfile")
         languages.append("Ruby")
         if not test_runner:
             test_runner = "bundle exec rspec"
 
+    tests_dir = repo / "tests"
+    has_tests_dir = tests_dir.is_dir() and not tests_dir.is_symlink()
+
     # Fallback Python test runner detection when tests/ exists without pytest config
-    if not test_runner and "Python" in languages and (repo / "tests").is_dir():
+    if not test_runner and "Python" in languages and has_tests_dir:
         test_runner = "python3 -m unittest discover -s tests -v"
 
     # Fallback Python detection when src/ contains .py files even without manifests
     if not languages:
         try:
-            if any(repo.glob("src/**/*.py")) or any(repo.glob("*.py")):
+            if _has_python_source(repo):
                 languages.append("Python")
-                if (repo / "tests").is_dir() and not test_runner:
+                if has_tests_dir and not test_runner:
                     test_runner = "python3 -m unittest discover -s tests -v"
         except OSError:
             pass

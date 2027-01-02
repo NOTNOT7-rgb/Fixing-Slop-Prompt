@@ -169,8 +169,8 @@ echo "kinda wanna refactor payments.py its messy, add tests too" | slopfix trans
 - `-t`, `--target <agent>` — Target formatter name or alias (always defaults to `claude-code`).
 - `--repo <PATH>` — Inspect a local repository to enrich `context_hints` (name, detected languages/frameworks, test runner hint, git branch).
 - `--llm` — Run optional LLM refinement on the deterministic `PromptSpec`.
-- `--provider <NAME>` — Force a specific LLM provider (`openai`, `anthropic`, `gemini`).
-- `--model <NAME>` — Override the default model for the chosen LLM provider.
+- `--provider <NAME>` — Force a specific LLM provider (`openai`, `anthropic`, `gemini`). Requires `--llm`; exits non-zero without it.
+- `--model <NAME>` — Override the default model for the chosen LLM provider. Requires `--llm`; exits non-zero without it.
 - `--json` — Emit structured JSON output instead of plain text/Markdown (mode notice goes to `stderr` so `stdout` stays valid JSON).
 - `--out <FILE>` — Write the formatted prompt to a file (creates parent directories as needed).
 - `--copy` — Best-effort copy to system clipboard (`pbcopy`, `wl-copy`, `xclip`, or `xsel`).
@@ -210,11 +210,15 @@ slopfix targets --json
 
 If `--llm` is requested without an available API key, `slopfix` fails loudly with a clear error message instead of silently degrading or leaking secrets.
 
+`load_dotenv()` only loads allowlisted keys (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `SLOPFIX_OPENAI_MODEL`, `ANTHROPIC_API_KEY`, `SLOPFIX_ANTHROPIC_MODEL`, `GEMINI_API_KEY`, `SLOPFIX_GEMINI_MODEL`, `SLOPFIX_ALLOWED_REPOS`), and warns on `stderr` for non-default `OPENAI_BASE_URL` values, unsupported `SLOPFIX_*` keys, or `.env` symlinks pointing outside the current directory.
+
+`--provider` and `--model` require `--llm`. Without `--llm`, `slopfix translate` exits non-zero with an error. The flags are no longer silently ignored.
+
 ---
 
 ## MCP Server Integration
 
-`slopfix mcp` exposes three tools over stdio JSON-RPC 2.0 (protocol version `2024-11-05`):
+`slopfix mcp` exposes three tools over stdio JSON-RPC 2.0. It negotiates the MCP protocol version: `2025-03-26` and `2024-11-05` are supported, and it falls back to `2024-11-05` when the client requests another version:
 
 - `translate_slop_prompt(raw_prompt, target="claude-code", repo_path=None)`
 - `analyze_slop_prompt(raw_prompt, repo_path=None)`
@@ -260,6 +264,25 @@ If you have not installed the package globally, run it directly with `PYTHONPATH
 - **Binary checks first**: Before executing, `shutil.which` verifies the target CLI exists on `PATH` and returns a clean error if missing.
 - **Untrusted input isolation**: User prompts are neutralized against Markdown/XML section spoofing in formatted output and wrapped in `<untrusted_spec>` tags when sent to an LLM.
 - **Secret hygiene**: `providers` and `llm.py` inspect environment variable presence only and never print, log, or embed API keys in prompts or errors.
+
+---
+
+## Running Tests
+
+The test suite uses only the stdlib `unittest` runner. Run it from the repo root with `src` on `PYTHONPATH`:
+
+```bash
+PYTHONPATH=src python3 -m unittest discover -s tests -t .
+```
+
+> **Dev note:** Run `pip install -e .` for local development and testing without setting `PYTHONPATH=src`.
+
+Alternatively, install the package in editable mode first:
+
+```bash
+python3 -m pip install -e . --no-deps --no-build-isolation
+python3 -m unittest discover -s tests -t .
+```
 
 ---
 

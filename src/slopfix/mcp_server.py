@@ -10,8 +10,10 @@ from typing import Any, TextIO
 
 from slopfix.analyzer import analyze_prompt
 from slopfix.formatters import format_prompt, list_targets
+from slopfix.schema import MAX_PROMPT_CHARS
 
 PROTOCOL_VERSION = "2024-11-05"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2025-03-26", "2024-11-05"})
 SERVER_INFO = {"name": "slopfix", "version": "0.1.0"}
 SERVER_CAPABILITIES: dict[str, Any] = {"tools": {}}
 
@@ -20,6 +22,8 @@ JSONRPC_INVALID_REQUEST = -32600
 JSONRPC_METHOD_NOT_FOUND = -32601
 JSONRPC_INVALID_PARAMS = -32602
 JSONRPC_INTERNAL_ERROR = -32603
+
+MAX_MCP_LINE_BYTES = 1_048_576
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -139,6 +143,15 @@ def _validate_repo_path(repo_path: Any) -> tuple[str | None, str | None]:
     )
 
 
+def _prompt_length_error(raw_prompt: str) -> str | None:
+    if len(raw_prompt) > MAX_PROMPT_CHARS:
+        return (
+            f"Parameter 'raw_prompt' exceeds maximum length of "
+            f"{MAX_PROMPT_CHARS:,} characters."
+        )
+    return None
+
+
 def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     if name == "translate_slop_prompt":
         raw_prompt = arguments.get("raw_prompt")
@@ -146,6 +159,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _text_content(
                 "Parameter 'raw_prompt' must be a non-empty string.", is_error=True
             )
+        length_error = _prompt_length_error(raw_prompt)
+        if length_error is not None:
+            return _text_content(length_error, is_error=True)
         target = arguments.get("target", "claude-code")
         if target is None:
             target = "claude-code"
@@ -166,6 +182,9 @@ def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             return _text_content(
                 "Parameter 'raw_prompt' must be a non-empty string.", is_error=True
             )
+        length_error = _prompt_length_error(raw_prompt)
+        if length_error is not None:
+            return _text_content(length_error, is_error=True)
         repo_path, repo_err = _validate_repo_path(arguments.get("repo_path"))
         if repo_err is not None:
             return _text_content(repo_err, is_error=True)
@@ -219,10 +238,17 @@ def handle_request(request: Any) -> dict[str, Any] | None:
         return None
 
     if method == "initialize":
+        requested_version = params.get("protocolVersion")
+        negotiated_version = (
+            requested_version
+            if isinstance(requested_version, str)
+            and requested_version in SUPPORTED_PROTOCOL_VERSIONS
+            else PROTOCOL_VERSION
+        )
         return _jsonrpc_result(
             req_id,
             {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": negotiated_version,
                 "capabilities": SERVER_CAPABILITIES,
                 "serverInfo": SERVER_INFO,
             },
@@ -277,6 +303,43 @@ def handle_message(raw_line: str) -> dict[str, Any] | None:
     return handle_request(payload)
 
 
+def _silence_stdout_on_disconnect(out_stream: TextIO) -> None:
+    """Stop interpreter shutdown from flushing to a closed stdout pipe."""
+    try:
+        if out_stream is sys.stdout:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        if out_stream is getattr(sys, "__stdout__", None):
+            devnull_fd = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull_fd, 1)
+            finally:
+                os.close(devnull_fd)
+    except OSError:
+        pass
+
+
+def _drain_line(in_stream: TextIO, chunk_size: int = 65_536) -> None:
+    """Discard the remainder of an oversized line without buffering it."""
+    while True:
+        chunk = in_stream.readline(chunk_size)
+        if not chunk or chunk.endswith("\n"):
+            return
+
+
+def _write_response(out_stream: TextIO, response: dict[str, Any]) -> bool:
+    """Write a JSON-RPC response line; return False on disconnect."""
+    try:
+        out_stream.write(json.dumps(response, ensure_ascii=False) + "\n")
+        out_stream.flush()
+        return True
+    except (BrokenPipeError, OSError):
+        _silence_stdout_on_disconnect(out_stream)
+        return False
+
+
 def run_stdio_server(
     stdin: TextIO | None = None, stdout: TextIO | None = None
 ) -> None:
@@ -284,11 +347,34 @@ def run_stdio_server(
     in_stream = stdin if stdin is not None else sys.stdin
     out_stream = stdout if stdout is not None else sys.stdout
 
-    for line in in_stream:
+    while True:
+        line = in_stream.readline(MAX_MCP_LINE_BYTES + 1)
+        if not line:
+            break
+        if len(line) > MAX_MCP_LINE_BYTES or (
+            len(line) == MAX_MCP_LINE_BYTES and not line.endswith("\n")
+        ):
+            if not line.endswith("\n"):
+                _drain_line(in_stream)
+            error_response = _jsonrpc_error(
+                None,
+                JSONRPC_INVALID_REQUEST,
+                f"Request line exceeds maximum size of {MAX_MCP_LINE_BYTES} bytes.",
+            )
+            if not _write_response(out_stream, error_response):
+                break
+            continue
+
         stripped = line.strip()
         if not stripped:
             continue
-        response = handle_message(stripped)
-        if response is not None:
-            out_stream.write(json.dumps(response, ensure_ascii=False) + "\n")
-            out_stream.flush()
+        try:
+            response = handle_message(stripped)
+        except Exception:
+            response = _jsonrpc_error(
+                None, JSONRPC_INTERNAL_ERROR, "Internal server error"
+            )
+        if response is None:
+            continue
+        if not _write_response(out_stream, response):
+            break

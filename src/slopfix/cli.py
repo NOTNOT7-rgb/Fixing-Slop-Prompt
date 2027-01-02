@@ -91,6 +91,8 @@ def _emit_mode_notice(*, used_llm: bool, provider_label: str | None = None) -> N
 
 
 def _cmd_translate(args: argparse.Namespace) -> int:
+    if not args.llm and (args.provider is not None or args.model is not None):
+        raise ValueError("--provider and --model can only be used with --llm.")
     raw_prompt = _read_prompt(args.prompt)
     target = resolve_target(args.target)
     spec = analyze_prompt(raw_prompt, repo_path=args.repo)
