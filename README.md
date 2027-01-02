@@ -1,5 +1,7 @@
 # Fixing-Slop-Prompt (`slopfix`)
 
+[![CI](https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt/actions/workflows/ci.yml/badge.svg)](https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt/actions/workflows/ci.yml)
+
 Translate vague, messy "slop prompts" into crisp, structured, high-signal technical specifications tailored for modern coding agents.
 
 - **Zero required dependencies** — pure Python 3.11+ standard library.
@@ -208,6 +210,8 @@ slopfix targets --json
 
 If `--llm` is requested without an available API key, `slopfix` fails loudly with a clear error message instead of silently degrading or leaking secrets.
 
+`load_dotenv()` only loads allowlisted keys (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `SLOPFIX_OPENAI_MODEL`, `ANTHROPIC_API_KEY`, `SLOPFIX_ANTHROPIC_MODEL`, `GEMINI_API_KEY`, `SLOPFIX_GEMINI_MODEL`, `SLOPFIX_ALLOWED_REPOS`), and warns on `stderr` for non-default `OPENAI_BASE_URL` values, unsupported `SLOPFIX_*` keys, or `.env` symlinks pointing outside the current directory.
+
 `--provider` and `--model` require `--llm`. Without `--llm`, `slopfix translate` exits non-zero with an error. The flags are no longer silently ignored.
 
 ---
@@ -270,6 +274,8 @@ The test suite uses only the stdlib `unittest` runner. Run it from the repo root
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -t .
 ```
+
+> **Dev note:** Run `pip install -e .` for local development and testing without setting `PYTHONPATH=src`.
 
 Alternatively, install the package in editable mode first:
 

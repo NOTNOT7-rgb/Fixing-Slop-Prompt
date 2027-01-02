@@ -20,9 +20,20 @@ classifiers = [
     "Topic :: Software Development :: Code Generators",
 ]
 
+[project.urls]
+Homepage = "https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt"
+Repository = "https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt"
+Issues = "https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt/issues"
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
 [project.scripts]
 slopfix = "slopfix.cli:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
 packages = ["slopfix"]
+
+[tool.setuptools.package-data]
+slopfix = ["py.typed"]
