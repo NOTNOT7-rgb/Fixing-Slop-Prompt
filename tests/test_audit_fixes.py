@@ -556,10 +556,6 @@ class TestPackagingSmoke(unittest.TestCase):
 
     def test_wheel_contains_modules_and_entry_point(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
-        try:
-            import setuptools  # noqa: F401
-        except ImportError:
-            self.skipTest("setuptools is not installed")
 
         with tempfile.TemporaryDirectory() as tmp:
             copy_root = Path(tmp) / "repo"
@@ -590,14 +586,18 @@ class TestPackagingSmoke(unittest.TestCase):
                 timeout=120,
                 check=False,
             )
-            if proc.returncode != 0:
-                self.skipTest(f"wheel build unavailable: {proc.stderr[-300:]}")
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"wheel build failed (rc={proc.returncode}): {proc.stderr[-500:]}",
+            )
             wheels = list(wheel_dir.glob("slopfix-*.whl"))
             self.assertEqual(len(wheels), 1)
             with zipfile.ZipFile(wheels[0]) as archive:
                 names = set(archive.namelist())
                 entry_point = archive.read("slopfix-0.1.0.dist-info/entry_points.txt").decode("utf-8")
             self.assertTrue(self.EXPECTED_MODULES.issubset(names), self.EXPECTED_MODULES - names)
+            self.assertIn("slopfix/py.typed", names)
             self.assertIn("slopfix = slopfix.cli:main", entry_point)
 
 

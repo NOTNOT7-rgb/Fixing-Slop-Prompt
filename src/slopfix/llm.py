@@ -55,12 +55,15 @@ _MAX_LLM_ITEM_CHARS = 500
 _MAX_LLM_LIST_ITEMS = 50
 _MAX_LLM_TEXT_CHARS = 1000
 
-_SECRET_REDACTIONS: tuple[tuple[re.Pattern[str], bool], ...] = (
-    (re.compile(r"sk-[A-Za-z0-9_\-]{3,}"), False),
-    (re.compile(r"AIza[0-9A-Za-z_\-]{8,}"), False),
-    (re.compile(r"(?i)(bearer)\s*[A-Za-z0-9._\-]{4,}"), True),
-    (re.compile(r"(?i)((?:api[_-]?key|x-api-key|authorization)\s*[=:]\s*)\S+"), True),
-    (re.compile(r"[A-Za-z0-9+/=_\-]{32,}"), False),
+_URL_CREDENTIAL_RE = re.compile(r"(https?://)([^/\s:@]+:[^/\s@]+)(@)", re.IGNORECASE)
+_BEARER_REDACTION_RE = re.compile(r"(?i)(bearer(?:\s*:\s*|\s*))([A-Za-z0-9._\-+/=\[\]]{4,})")
+_KEY_HEADER_REDACTION_RE = re.compile(
+    r"(?i)((?:api[_-]?key|x-api-key|authorization)\s*[=:]\s*(?:(?:bearer|basic|token)\s+)?)(\S+)"
+)
+_SECRET_PREFIX_REDACTIONS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"sk-[A-Za-z0-9_\-]{3,}"),
+    re.compile(r"AIza[0-9A-Za-z_\-]{8,}"),
+    re.compile(r"[A-Za-z0-9+/=_\-]{32,}"),
 )
 
 _SYSTEM_INSTRUCTION = (
@@ -87,6 +90,17 @@ def load_dotenv(path: str | Path = ".env") -> int:
     """
     try:
         env_path = Path(path).expanduser()
+        if env_path.is_symlink():
+            try:
+                resolved = env_path.resolve(strict=True)
+                is_outside = not resolved.is_relative_to(Path.cwd().resolve())
+            except OSError:
+                is_outside = True
+            if is_outside:
+                print(
+                    f"warning: .env symlink '{env_path}' points outside the current directory.",
+                    file=sys.stderr,
+                )
         if not env_path.is_file():
             return 0
         content = env_path.read_text(encoding="utf-8", errors="ignore")
@@ -105,7 +119,14 @@ def load_dotenv(path: str | Path = ".env") -> int:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip()
-        if not _ENV_KEY_RE.match(key) or key not in _ALLOWED_ENV_KEYS:
+        if not _ENV_KEY_RE.match(key):
+            continue
+        if key not in _ALLOWED_ENV_KEYS:
+            if key.startswith("SLOPFIX_"):
+                print(
+                    f"warning: ignoring unsupported .env key {key}.",
+                    file=sys.stderr,
+                )
             continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
             value = value[1:-1]
@@ -163,13 +184,29 @@ def _validate_openai_base_url(base_url: str) -> str:
 
 
 def _redact_secrets(text: str) -> str:
-    """Remove key-like strings from provider error details."""
-    redacted = text
-    for pattern, keep_prefix in _SECRET_REDACTIONS:
-        if keep_prefix:
-            redacted = pattern.sub(lambda m: f"{m.group(1)} [REDACTED]", redacted)
-        else:
-            redacted = pattern.sub("[REDACTED]", redacted)
+    """Remove key-like strings and URL-embedded credentials from provider error details."""
+    redacted = _URL_CREDENTIAL_RE.sub(r"\1[REDACTED]\3", text)
+
+    def _redact_bearer(match: re.Match[str]) -> str:
+        prefix, value = match.group(1), match.group(2)
+        if value == "[REDACTED]":
+            return match.group(0)
+        # Normalize non-space/no-space Bearer prefixes cleanly without double-redacting.
+        normalized_prefix = prefix if prefix.endswith((" ", "\t", ":")) else f"{prefix} "
+        if normalized_prefix.endswith(":"):
+            normalized_prefix = f"{normalized_prefix} "
+        return f"{normalized_prefix}[REDACTED]"
+
+    def _redact_key_header(match: re.Match[str]) -> str:
+        prefix, value = match.group(1), match.group(2)
+        if value == "[REDACTED]":
+            return match.group(0)
+        return f"{prefix}[REDACTED]"
+
+    redacted = _BEARER_REDACTION_RE.sub(_redact_bearer, redacted)
+    redacted = _KEY_HEADER_REDACTION_RE.sub(_redact_key_header, redacted)
+    for pattern in _SECRET_PREFIX_REDACTIONS:
+        redacted = pattern.sub("[REDACTED]", redacted)
     return redacted
 
 

@@ -354,6 +354,7 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "authorized",
     "authorizing",
     "unauthorized",
+    "unauthorised",
     "authenticator",
     "login",
     "password",
@@ -363,6 +364,8 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "oauth",
     "crypto",
     "decrypt",
+    "decrypted",
+    "decryption",
     "encrypt",
     "encrypted",
     "encrypting",
@@ -376,6 +379,7 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "migration",
     "migrate",
     "migrated",
+    "migrator",
     "drop table",
     "delete",
     "deleted",
@@ -384,6 +388,7 @@ _HIGH_RISK_KEYWORDS: tuple[str, ...] = (
     "prod",
     "deploy",
     "deployed",
+    "deployer",
     "deploying",
     "deployment",
     "deployments",
@@ -443,7 +448,7 @@ _FILE_EXTENSION_RE = re.compile(
 )
 
 _FILE_PATH_TOKEN_RE = re.compile(
-    r"^(?:\./|\.\./)?(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}$"
+    r"^(?:\.[/\\]|\.\.[/\\])?(?:[A-Za-z0-9_.-]+[/\\])*[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}$"
 )
 
 _DOTTED_TECH_NAMES = {
@@ -503,13 +508,17 @@ def _extract_files(text: str) -> list[str]:
     masked = re.sub(r"https?://\S+", " ", capped)
 
     for raw_token in _TOKEN_SPLIT_RE.split(masked):
-        token = raw_token.strip(_TOKEN_STRIP_CHARS)
+        token = raw_token.rstrip(_TOKEN_STRIP_CHARS)
+        # Preserve leading relative path markers (./, .\, ../, ..\) and known dotfiles (.env, .gitignore).
+        token = token.lstrip(",;:()[]{}<>'\"`")
+        if token.lower() not in _KNOWN_FILENAMES and not token.startswith(("./", ".\\", "../", "..\\")):
+            token = token.lstrip(".")
         if not token or len(token) > 512:
             continue
         if token.lower() in _KNOWN_FILENAMES:
             found.append(token)
             continue
-        if token.startswith("/"):
+        if token.startswith(("/", "\\")):
             continue
         if _FILE_PATH_TOKEN_RE.fullmatch(token) is None:
             continue
@@ -518,9 +527,10 @@ def _extract_files(text: str) -> list[str]:
             continue
         if token.startswith("v") and re.fullmatch(r"v\d+(?:\.\d+)+", token):
             continue
-        filename = token.rsplit("/", 1)[-1]
+        has_sep = "/" in token or "\\" in token
+        filename = token.replace("\\", "/").rsplit("/", 1)[-1]
         extension = filename.rsplit(".", 1)[-1] if "." in filename else ""
-        if "/" not in token and _FILE_EXTENSION_RE.fullmatch(extension) is None:
+        if not has_sep and _FILE_EXTENSION_RE.fullmatch(extension) is None:
             continue
         found.append(token)
 
