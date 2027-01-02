@@ -26,6 +26,7 @@ Repository = "https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt"
 Issues = "https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt/issues"
 
 [project.optional-dependencies]
+dev = ["ruff==0.8.4"]
 test = ["pytest>=8.0"]
 
 [project.scripts]
@@ -37,3 +38,11 @@ packages = ["slopfix"]
 
 [tool.setuptools.package-data]
 slopfix = ["py.typed"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B"]
+ignore = ["E501"]

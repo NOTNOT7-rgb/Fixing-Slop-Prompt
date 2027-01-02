@@ -6,7 +6,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  ci:
     name: CI (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
@@ -23,15 +23,23 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install packaging tools and package
+      - name: Install packaging tools, lint, and package
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install -e . --no-deps --no-build-isolation
+          pip install -e ".[dev]"
 
-      - name: Run unit tests
+      - name: Run ruff lint
+        run: ruff check src tests
+
+      - name: Run full unit test suite
         env:
           PYTHONPATH: src
         run: python3 -m unittest discover -s tests -t . -v
+
+      - name: Run prompt evaluation suite
+        env:
+          PYTHONPATH: src
+        run: python3 -m unittest tests/evals/test_slop_evals.py -v
 
       - name: Build wheel and verify entry point
         run: |

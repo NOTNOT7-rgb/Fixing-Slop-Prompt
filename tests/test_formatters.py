@@ -8,7 +8,6 @@ import unittest
 from slopfix.analyzer import analyze_prompt
 from slopfix.formatters import TARGETS, format_prompt, list_targets, resolve_target
 
-
 EXPECTED_TARGETS = (
     "claude-code",
     "antigravity",

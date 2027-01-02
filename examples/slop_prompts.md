@@ -1,50 +1,57 @@
 # Slop Prompt Examples
 
-Three realistic, messy prompts translated into structured, high-signal technical specifications for **Claude Code**, **Antigravity**, and **Codex CLI**.
+Three realistic, messy prompts translated with `slopfix` **offline deterministic mode** (no API key). Every output below is verbatim `stdout` from running the CLI (`stderr` prints `[mode: offline deterministic template — pass --llm for AI rewrite]`).
+
+For cleaner prose and tighter engineering steps, pass `--llm` with a configured provider (see [README.md](../README.md#optional-llm-refinement)).
 
 ---
 
 ## 1. Bugfix → Claude Code (`-t claude-code`)
 
-### Raw slop prompt
+Command:
 
-```text
-bro plz fix my login bug its kinda broken in src/auth.py somehow tokens expire weird and users get kicked out randomly just make it work asap
+```bash
+PYTHONPATH=src python3 -m slopfix translate "bro plz fix my login bug its kinda broken in src/auth.py somehow tokens expire weird and users get kicked out randomly just make it work asap" -t claude-code
 ```
 
-### Translated prompt
+Verbatim `stdout`:
 
 ```xml
 <objective>
-Fix the authentication bug in src/auth.py where tokens expire unexpectedly and users are logged out prematurely.
+  Fix my login bug its broken in src/auth.py tokens expire weird and users get kicked out randomly
 </objective>
 
 <context>
-- Task type: bugfix
-- Risk level: medium
-- Files mentioned: src/auth.py
+  - Task type: bugfix
+  - Risk level: high
+  - Files mentioned: src/auth.py
+  - Scope: Primary files: src/auth.py; Identify root cause, apply targeted fix, and add regression coverage
 </context>
 
 <requirements>
-- Trace token issuance, TTL calculation, and expiration validation in src/auth.py.
-- Identify the root cause of premature expiry / random logouts and apply the minimal fix.
-- Preserve existing session and authentication error contracts for genuinely expired tokens.
+  - Inspect `src/auth.py` and isolate the root cause of the reported failure.
+  - Apply a minimal, targeted fix in `src/auth.py` and add regression coverage.
 </requirements>
 
 <constraints>
-- Keep changes minimal and scoped to the login/token expiration path.
-- Do not introduce unrelated refactors or new dependencies.
+  - Keep changes minimal, focused, and scoped to the task.
+  - Do not introduce breaking changes to existing public interfaces unless explicitly requested.
 </constraints>
 
 <verification>
-- Add or update regression tests covering token expiration boundaries and active sessions.
-- Verify valid tokens remain accepted across normal requests while expired tokens are rejected.
-- Run the authentication test suite and confirm it passes.
+  - Root cause of the reported issue is identified and clearly explained.
+  - The bug is resolved with a minimal fix and no unrelated modifications.
+  - A regression test reproduces the failure before the fix and passes after.
+  - Changes are strictly focused on src/auth.py (and directly related tests).
+  - Relevant automated tests and checks pass without errors.
 </verification>
 
 <open_questions>
-- What exact error, status code, or log line appears when users are kicked out?
-- Are clock skew, timezone mismatches, or refresh-token rotation involved?
+  - Clarify: Contains vague phrasing without concrete failure details or target state (specify expected vs. actual behavior).
+  - Clarify: No error message, reproduction steps, or trigger condition provided for the bug.
+  - Assumption: Follow existing repository architecture, naming, and style conventions.
+  - Assumption: Keep changes self-contained and avoid introducing unnecessary dependencies.
+  - Assumption: Prefer reproducing the issue locally before applying a fix.
 </open_questions>
 ```
 
@@ -52,85 +59,96 @@ Fix the authentication bug in src/auth.py where tokens expire unexpectedly and u
 
 ## 2. New Feature → Antigravity (`-t antigravity`)
 
-### Raw slop prompt
+Command:
 
-```text
-hey can u add rate limiting to the api endpoints in src/api/routes.py maybe use redis or in memory whatever works best so bots dont spam login and return 429
+```bash
+PYTHONPATH=src python3 -m slopfix translate "hey can u add rate limiting to the api endpoints in src/api/routes.py maybe use redis or in memory whatever works best so bots dont spam login and return 429" -t antigravity
 ```
 
-### Translated prompt
+Verbatim `stdout`:
 
 ```markdown
+# Task Brief: Feature
+
 ## Objective
-Add rate limiting to API endpoints in `src/api/routes.py` to throttle abusive traffic (especially login) and return HTTP `429 Too Many Requests` when limits are exceeded.
+Can u add rate limiting to the api endpoints in src/api/routes.py use redis or in memory works best so bots
 
 ## Repository Context
 - Task type: feature
-- Risk level: medium
-- Files mentioned: `src/api/routes.py`
-- Tech stack mentioned: Redis
+- Risk level: high
+- Tech stack: Redis
+- Files mentioned: src/api/routes.py
+- Scope: Primary files: src/api/routes.py; Relevant technologies: Redis; Implement the requested behavior following existing repository patterns
 
 ## Step-by-Step Plan
-1. Inspect `src/api/routes.py` and existing middleware/config patterns to confirm where request throttling belongs.
-2. Design a clean rate-limiter interface (in-memory default for zero-infra local runs, or Redis backend if already configured in the repo).
-3. Wire rate limiting onto target endpoints with stricter defaults for authentication routes.
-4. Return HTTP `429` with clear retry metadata (`Retry-After` header) when a client exceeds the threshold.
-5. Add unit/integration tests covering allowed requests, throttled requests, and window resets.
+1. Inspect the relevant code in src/api/routes.py and surrounding modules.
+2. Design the minimal implementation that fits existing repository conventions.
+3. Implement the required changes (2 explicit requirement(s)).
+4. Verify: Run the project's existing test suite and relevant checks.
 
 ## Requirements
-- Enforce configurable per-client request limits on API endpoints in `src/api/routes.py`.
-- Return HTTP `429` when a client exceeds the configured limit.
-- Avoid breaking existing endpoint response schemas for requests within limits.
+- Implement the requested behavior in `src/api/routes.py` following existing repository patterns.
+- Handle invalid inputs and edge cases cleanly with clear error messages.
 
 ## Constraints & Guardrails
-- Follow existing repository conventions and avoid introducing unapproved dependencies.
-- Keep configuration explicit (limit count, window duration, backend choice).
-- Do not log sensitive headers, credentials, or raw tokens.
+- Dont spam login and return 429
 
 ## Verification & Acceptance Criteria
-- Requests under the limit succeed with unchanged status codes and payloads.
-- Requests exceeding the limit receive HTTP `429`.
-- Limits reset properly after the configured time window.
-- Relevant automated tests pass cleanly.
+- [ ] Requested functionality works end-to-end for the primary happy path.
+- [ ] Invalid inputs and edge cases are handled cleanly with clear errors.
+- [ ] Automated tests cover the new behavior and pass.
+- [ ] Changes are strictly focused on src/api/routes.py (and directly related tests).
+- [ ] Relevant automated tests and checks pass without errors.
 
 ## Open Questions / Assumptions
-- **Open question:** Should rate limits be keyed by client IP, authenticated user ID, or both?
-- **Open question:** Is Redis already available in this repository/deployment, or should this start with an in-memory store?
-- **Assumption:** Use sensible, configurable defaults and isolate backend storage behind a small interface so Redis can be plugged in cleanly.
+- **Question:** Contains vague phrasing without concrete failure details or target state (specify expected vs. actual behavior).
+- **Assumption:** Follow existing repository architecture, naming, and style conventions.
+- **Assumption:** Keep changes self-contained and avoid introducing unnecessary dependencies.
 ```
 
 ---
 
 ## 3. Refactor → Codex CLI (`-t codex`)
 
-### Raw slop prompt
+Command:
 
-```text
-src/billing/processor.py is getting super messy and huge plz clean it up refactor the charge logic so its easier to read and test without breaking anything
+```bash
+PYTHONPATH=src python3 -m slopfix translate "src/billing/processor.py is getting super messy and huge plz clean it up refactor the charge logic so its easier to read and test without breaking anything" -t codex
 ```
 
-### Translated prompt
+Verbatim `stdout`:
 
 ```markdown
-Task: Refactor charge-processing logic in `src/billing/processor.py` to improve readability and testability without changing external behavior.
-Type: refactor | Risk: medium
+TASK (REFACTOR | risk=high):
+Src/billing/processor.py is getting messy and huge clean it up refactor the charge logic so its easier to read and test
 
-Target files:
-- `src/billing/processor.py`
+FILES:
+src/billing/processor.py
 
-Directives:
-1. Read `src/billing/processor.py` and map existing public functions, signatures, side effects, and error cases.
-2. Extract cohesive helpers for validation, fee/total calculation, and gateway charge execution.
-3. Preserve all existing public entrypoints, return values, and exception semantics.
-4. Keep the diff strictly scoped to this refactor—no behavior changes, no unrelated edits, no new dependencies.
-5. Add or run focused unit tests covering core charge paths and edge cases.
+REQUIREMENTS:
+1. Identify complexity or duplication in `src/billing/processor.py` and plan a minimal restructure.
+2. Refactor `src/billing/processor.py` while preserving observable behavior and public interfaces.
 
-Acceptance criteria:
-- Charge logic is decomposed into small, single-responsibility functions that are easy to test independently.
-- Public API contracts in `src/billing/processor.py` remain unchanged.
-- Existing and added billing tests pass with zero regressions.
+CONSTRAINTS:
+- Without breaking anything
 
-Open questions / assumptions:
-- Open question: Are there specific callers or integration tests outside `src/billing/` that depend on private helpers?
-- Assumption: Only public interfaces must remain backwards-compatible; private helpers may be reorganized safely.
+ACCEPTANCE CRITERIA:
+- Existing behavior and public interfaces remain unchanged.
+- Target code is simpler, clearer, and follows repository conventions.
+- All existing tests continue to pass without regression.
+- Changes are strictly focused on src/billing/processor.py (and directly related tests).
+- Relevant automated tests and checks pass without errors.
+
+EXECUTION PROTOCOL:
+1. Inspect the relevant code and tests before editing.
+2. Apply minimal, idiomatic edits that meet every requirement above.
+3. Run verification: Run the project's existing test suite and relevant checks.
+4. Summarize changed files and exact verification results.
+
+AMBIGUITIES TO NOTE:
+- Contains vague phrasing without concrete failure details or target state (specify expected vs. actual behavior).
+
+ASSUMPTIONS:
+- Follow existing repository architecture, naming, and style conventions.
+- Keep changes self-contained and avoid introducing unnecessary dependencies.
 ```
