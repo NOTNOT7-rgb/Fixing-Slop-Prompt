@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import re
-from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+from typing import Any
 
 from slopfix.analyzer import VALID_TASK_TYPES
 from slopfix.schema import MAX_PROMPT_CHARS, PromptSpec
@@ -170,7 +170,7 @@ def _format_http_error(exc: urllib.error.HTTPError) -> str:
 
 
 def _extract_json_object(text: str) -> dict[str, Any]:
-    """Extract and parse a JSON object from an LLM response string."""
+    """Extract and parse the first valid JSON object from an LLM response string."""
     stripped = text.strip()
     if stripped.startswith("```"):
         stripped = re.sub(r"^```(?:json)?\s*", "", stripped, flags=re.IGNORECASE)
@@ -184,9 +184,12 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    match = re.search(r"\{.*\}", stripped, flags=re.DOTALL)
-    if match:
-        parsed = json.loads(match.group(0))
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r"\{", stripped):
+        try:
+            parsed, _ = decoder.raw_decode(stripped, match.start())
+        except json.JSONDecodeError:
+            continue
         if isinstance(parsed, dict):
             return parsed
 

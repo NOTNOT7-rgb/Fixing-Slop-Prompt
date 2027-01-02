@@ -16,7 +16,6 @@ from slopfix.analyzer import analyze_prompt
 from slopfix.formatters import TARGETS, format_prompt, list_targets
 from slopfix.handoff import build_handoff_command, dispatch_to_agent
 
-
 MESSY_PROMPTS: tuple[str, ...] = (
     # Run-on bugfixes & mixed constraints
     "bro plz fix my login bug its kinda broken in src/auth.py somehow just make it work asap",

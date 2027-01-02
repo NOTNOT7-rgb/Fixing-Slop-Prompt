@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import re
 import subprocess
 import tomllib
+from pathlib import Path
 
 from slopfix.schema import PromptSpec
 
@@ -1022,6 +1022,265 @@ def _synthesize_requirements(task_type: str, files: list[str]) -> list[str]:
     ]
 
 
+_SKIP_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    "venv",
+    "env",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".slopfix",
+    "dist",
+    "build",
+    "target",
+}
+
+_SOURCE_EXTENSIONS = {
+    ".py",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".mjs",
+    ".cjs",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".rb",
+    ".php",
+}
+
+_CONCEPT_STOPWORDS = {
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "into",
+    "over",
+    "your",
+    "have",
+    "has",
+    "not",
+    "but",
+    "can",
+    "could",
+    "should",
+    "would",
+    "will",
+    "need",
+    "want",
+    "fix",
+    "bug",
+    "add",
+    "new",
+    "make",
+    "build",
+    "create",
+    "update",
+    "change",
+    "clean",
+    "refactor",
+    "remove",
+    "delete",
+    "test",
+    "tests",
+    "testing",
+    "check",
+    "review",
+    "explain",
+    "broken",
+    "issue",
+    "error",
+    "fail",
+    "failing",
+    "work",
+    "working",
+    "code",
+    "file",
+    "files",
+    "repo",
+    "app",
+    "project",
+    "module",
+    "function",
+    "class",
+    "method",
+    "feature",
+    "stuff",
+    "things",
+    "something",
+    "anything",
+    "please",
+    "plz",
+    "just",
+    "really",
+    "very",
+    "super",
+    "kinda",
+    "somehow",
+    "asap",
+    "when",
+    "where",
+    "what",
+    "why",
+    "how",
+    "does",
+    "dont",
+    "also",
+    "more",
+    "less",
+    "only",
+    "keep",
+    "break",
+    "breaking",
+    "without",
+    "using",
+    "like",
+    "after",
+    "before",
+    "about",
+    "there",
+    "their",
+    "they",
+    "them",
+    "here",
+    "then",
+    "than",
+    "its",
+}
+
+_SYMBOL_DEF_RE = re.compile(
+    r"^(?:async\s+def|def|class|export\s+(?:default\s+)?(?:async\s+)?(?:function|class|const)|function|func|type|fn|struct|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
+def _extract_concept_terms(cleaned_text: str) -> list[str]:
+    """Extract meaningful concept tokens from a prompt for repo matching."""
+    tokens = re.findall(r"[a-z][a-z0-9_]{2,}", cleaned_text.lower())
+    terms: list[str] = []
+    for tok in tokens:
+        if tok in _CONCEPT_STOPWORDS:
+            continue
+        terms.append(tok)
+    return _dedupe(terms)[:10]
+
+
+def _term_matches_name(term: str, haystack: str) -> bool:
+    """Deterministic substring/stem match between a concept term and a path or symbol."""
+    low = haystack.lower()
+    if term in low:
+        return True
+    if len(term) >= 4 and term.endswith("s") and term[:-1] in low:
+        return True
+    if len(term) >= 5 and term.endswith("ing") and term[:-3] in low:
+        return True
+    return False
+
+
+def match_repo_symbols(
+    repo_path: str | None,
+    prompt_text: str,
+    *,
+    max_files_scanned: int = 500,
+    max_file_bytes: int = 131_072,
+    max_matches: int = 8,
+) -> dict[str, list[str]]:
+    """Deterministically match prompt concepts against repo file paths and top-level symbols."""
+    terms = _extract_concept_terms(prompt_text)
+    result: dict[str, list[str]] = {"terms": terms, "files": [], "symbols": []}
+    if not repo_path or not terms:
+        return result
+
+    try:
+        repo = Path(repo_path).expanduser().resolve()
+        if not repo.exists() or not repo.is_dir():
+            return result
+    except OSError:
+        return result
+
+    scored_files: dict[str, int] = {}
+    symbol_hits: list[tuple[int, str]] = []
+    scanned = 0
+
+    for path in sorted(repo.rglob("*")):
+        if scanned >= max_files_scanned:
+            break
+        try:
+            rel = path.relative_to(repo)
+        except ValueError:
+            continue
+        if any(part in _SKIP_DIRS for part in rel.parts):
+            continue
+        if not path.is_file() or path.suffix.lower() not in _SOURCE_EXTENSIONS:
+            continue
+
+        scanned += 1
+        rel_str = rel.as_posix()
+        stem_low = path.stem.lower()
+        is_test = "tests" in rel.parts or stem_low.startswith("test_") or stem_low.endswith("_test")
+        file_score = 0
+
+        for term in terms:
+            if stem_low == term:
+                file_score += 10
+            elif _term_matches_name(term, stem_low):
+                file_score += 6
+            elif _term_matches_name(term, rel_str):
+                file_score += 3
+
+        try:
+            if path.stat().st_size <= max_file_bytes:
+                content = path.read_text(encoding="utf-8", errors="ignore")
+                for line in content.splitlines():
+                    if line.startswith((" ", "\t")):
+                        continue
+                    match = _SYMBOL_DEF_RE.match(line)
+                    if not match:
+                        continue
+                    symbol = match.group(1)
+                    if symbol.startswith("__"):
+                        continue
+                    for term in terms:
+                        if _term_matches_name(term, symbol):
+                            sym_score = 5 if symbol.lower() == term else 2
+                            if is_test:
+                                sym_score -= 1
+                            file_score += sym_score
+                            symbol_hits.append((sym_score, f"{rel_str}:{symbol}"))
+                            break
+        except OSError:
+            pass
+
+        if file_score > 0:
+            if is_test:
+                file_score -= 1
+            scored_files[rel_str] = max(file_score, 1)
+
+    ranked_files = sorted(scored_files.items(), key=lambda item: (-item[1], item[0]))
+    result["files"] = [rel for rel, _ in ranked_files[:max_matches]]
+
+    seen_syms: set[str] = set()
+    ranked_syms: list[str] = []
+    for _, label in sorted(symbol_hits, key=lambda item: (-item[0], item[1])):
+        if label in seen_syms:
+            continue
+        seen_syms.add(label)
+        ranked_syms.append(label)
+        if len(ranked_syms) >= max_matches:
+            break
+    result["symbols"] = ranked_syms
+    return result
+
+
 def analyze_prompt(
     raw_prompt: str,
     context: dict[str, str] | None = None,
@@ -1041,6 +1300,28 @@ def analyze_prompt(
     files_mentioned = _extract_files(original)
     tech_stack = _extract_tech_stack(original)
 
+    # Match prompt concepts against actual files and top-level symbols when --repo is provided.
+    matched_repo_files: list[str] = []
+    if repo_path:
+        try:
+            repo_obj = Path(repo_path).expanduser().resolve()
+            repo_valid = repo_obj.exists() and repo_obj.is_dir()
+        except OSError:
+            repo_valid = False
+        if not repo_valid:
+            context_hints["repo_error"] = f"Repository path not found or not a directory: {repo_path}"
+        else:
+            matches = match_repo_symbols(repo_path, cleaned or original)
+            matched_repo_files = matches["files"]
+            if matched_repo_files:
+                context_hints["matched_files"] = ", ".join(matched_repo_files)
+                if matches["symbols"]:
+                    context_hints["matched_symbols"] = ", ".join(matches["symbols"])
+            elif matches["terms"]:
+                context_hints["matched_files"] = (
+                    f"No matching files found in repo for: {', '.join(matches['terms'][:6])}"
+                )
+
     # Enrich tech stack gently from repo inspection hints if present.
     if "languages" in context_hints and not tech_stack:
         tech_stack = _dedupe([item.strip() for item in context_hints["languages"].split(",") if item.strip()])
@@ -1050,14 +1331,15 @@ def analyze_prompt(
 
     intent, summary = _synthesize_intent_and_summary(cleaned, task_type, files_mentioned)
     requirements, constraints = _extract_requirements_and_constraints(cleaned, original, task_type)
+    target_files = files_mentioned or matched_repo_files[:3]
     if (
         not _is_underspecified(cleaned)
         and len(requirements) == 1
         and requirements[0].lower().rstrip(".!?") == summary.lower().rstrip(".!?")
     ):
-        requirements = _synthesize_requirements(task_type, files_mentioned)
-    scope = _build_scope(files_mentioned, task_type, tech_stack)
-    acceptance_criteria = _build_acceptance_criteria(task_type, files_mentioned, context_hints.get("test_runner"))
+        requirements = _synthesize_requirements(task_type, target_files)
+    scope = _build_scope(target_files, task_type, tech_stack)
+    acceptance_criteria = _build_acceptance_criteria(task_type, target_files, context_hints.get("test_runner"))
     ambiguities = _detect_ambiguities(original, cleaned, task_type, files_mentioned)
     assumptions = _build_assumptions(context_hints, task_type)
     risk_level = _assess_risk_level(original, cleaned, task_type)

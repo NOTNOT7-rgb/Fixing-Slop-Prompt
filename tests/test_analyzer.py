@@ -11,7 +11,7 @@ from unittest import mock
 
 from slopfix.analyzer import analyze_prompt, inspect_repo
 from slopfix.llm import list_available_providers, refine_with_llm
-from slopfix.schema import AgentTarget, PromptSpec, TranslatedPrompt
+from slopfix.schema import AgentTarget, TranslatedPrompt
 
 
 class TestSchema(unittest.TestCase):
@@ -144,12 +144,13 @@ class TestAnalyzer(unittest.TestCase):
 
 class TestInspectRepo(unittest.TestCase):
     def test_inspect_real_repo_path(self) -> None:
-        repo_root = str(Path(__file__).resolve().parent.parent)
-        info = inspect_repo(repo_root)
+        repo_root = Path(__file__).resolve().parent.parent
+        info = inspect_repo(str(repo_root))
         self.assertIsInstance(info, dict)
         self.assertTrue(len(info) > 0)
+        self.assertEqual(info.get("repo_name"), repo_root.name)
         values_joined = " ".join(info.values()).lower()
-        self.assertIn("fixing-slop-prompt", values_joined)
+        self.assertIn("python", values_joined)
 
     def test_inspect_nonexistent_path_does_not_crash(self) -> None:
         info = inspect_repo("/nonexistent/path/that/should/never/exist/slopfix")
@@ -167,6 +168,33 @@ class TestInspectRepo(unittest.TestCase):
             info = inspect_repo(tmp)
             joined = " ".join(f"{k}:{v}" for k, v in info.items()).lower()
             self.assertIn("python", joined)
+
+    def test_analyze_repo_fuzzy_match_found(self) -> None:
+        repo_root = str(Path(__file__).resolve().parent.parent)
+        spec = analyze_prompt("fix the analyzer bug", repo_path=repo_root)
+        matched = spec.context_hints.get("matched_files", "")
+        self.assertIn("src/slopfix/analyzer.py", matched)
+
+    def test_analyze_repo_fuzzy_match_no_match(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "src").mkdir()
+            Path(tmp, "src", "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+            spec = analyze_prompt("fix the quantum_billing bug", repo_path=tmp)
+            matched = spec.context_hints.get("matched_files", "")
+            self.assertIn("No matching files found in repo for:", matched)
+            self.assertIn("quantum_billing", matched)
+
+    def test_analyze_repo_empty_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = analyze_prompt("fix login bug", repo_path=tmp)
+            self.assertIn("No matching files found in repo for:", spec.context_hints.get("matched_files", ""))
+
+    def test_analyze_repo_nonexistent_path_sets_repo_error(self) -> None:
+        spec = analyze_prompt(
+            "fix login bug",
+            repo_path="/nonexistent/path/that/should/never/exist/slopfix",
+        )
+        self.assertIn("not found", spec.context_hints.get("repo_error", "").lower())
 
 
 class TestLLM(unittest.TestCase):

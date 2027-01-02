@@ -1,5 +1,7 @@
 # Fixing-Slop-Prompt (`slopfix`)
 
+[![CI](https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt/actions/workflows/ci.yml/badge.svg)](https://github.com/NOTNOT7-rgb/Fixing-Slop-Prompt/actions/workflows/ci.yml)
+
 Translate vague, messy "slop prompts" into crisp, structured, high-signal technical specifications tailored for modern coding agents.
 
 - **Zero required dependencies** — pure Python 3.11+ standard library.
